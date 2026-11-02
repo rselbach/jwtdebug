@@ -27,16 +27,16 @@ where
 {
     let parsed = match cli::parse(args) {
         Ok(parsed) => parsed,
-        Err(error) if error.kind() == clap::error::ErrorKind::DisplayHelp => {
-            output.stdout_text(&error.to_string());
-            return EXIT_SUCCESS;
-        }
         Err(error) => {
             output.stderr_text(&error.to_string());
             return EXIT_ERROR;
         }
     };
 
+    if parsed.flags.show_help {
+        output.stdout_text(&cli::help_text());
+        return EXIT_SUCCESS;
+    }
     for warning in parsed.warnings {
         output.stderr_line(format_args!("{warning}"));
     }

@@ -141,7 +141,9 @@ impl Algorithm {
             "ES384" => Ok(Self::ES384),
             "ES512" => Ok(Self::ES512),
             "EdDSA" => Ok(Self::EdDsa),
-            _ => Err(VerificationError::UnexpectedAlgorithm(name.to_owned())),
+            _ => Err(VerificationError::UnexpectedAlgorithm(escape_for_terminal(
+                name,
+            ))),
         }
     }
 

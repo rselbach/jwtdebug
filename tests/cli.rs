@@ -87,6 +87,28 @@ fn display_modes_and_unverified_notice_match_the_cli_contract() {
 }
 
 #[test]
+fn deprecated_signature_aliases_follow_boolean_values_and_warn() {
+    let token = unsigned_token("Troy Barnes");
+    for (alias, want_signature) in [
+        ("-sig", true),
+        ("--sig", true),
+        ("-sig=true", true),
+        ("--sig=true", true),
+        ("-sig=false", false),
+        ("--sig=false", false),
+    ] {
+        let result = execute(&["--quiet", "--claims=false", alias, &token], "");
+        assert_eq!(result.code, 0, "{alias}: {result:?}");
+        assert_eq!(result.stdout.contains("SIGNATURE:"), want_signature);
+        assert!(!result.stdout.contains("CLAIMS:"));
+        assert_eq!(
+            result.stderr,
+            "Warning: --sig is deprecated, use --signature\n"
+        );
+    }
+}
+
+#[test]
 fn smart_extraction_and_strict_mode_handle_wrapped_tokens() {
     let token = unsigned_token("Pierce Hawthorne");
     for wrapped in [
@@ -161,7 +183,14 @@ fn oversized_stdin_lines_are_drained_before_processing_the_next_token() {
 
 #[test]
 fn help_version_and_argument_errors_use_the_expected_streams() {
-    for help in ["--help", "-help", "-h"] {
+    for help in [
+        "--help",
+        "-help",
+        "-h",
+        "--help=true",
+        "-help=true",
+        "-h=true",
+    ] {
         let result = execute(&[help], "");
         assert_eq!(result.code, 0);
         assert!(result.stderr.is_empty());
@@ -171,6 +200,8 @@ fn help_version_and_argument_errors_use_the_expected_streams() {
                 .contains("Usage: jwtdebug [OPTIONS] [token]...")
         );
         assert!(result.stdout.contains("Exit codes:"));
+        assert!(result.stdout.contains("-h, --help"));
+        assert!(!result.stdout.contains("--sig["));
     }
 
     let version = execute(&["--version"], "");
@@ -180,6 +211,37 @@ fn help_version_and_argument_errors_use_the_expected_streams() {
     let error = execute(&["--algorithm", "HS256"], "");
     assert_eq!(error.code, 1);
     assert!(error.stderr.contains("--algorithm requires --verify"));
+}
+
+#[test]
+fn false_help_flags_process_the_following_token() {
+    let token = unsigned_token("Troy Barnes");
+    for help in ["--help=false", "-help=false", "-h=false"] {
+        let result = execute(&["--quiet", help, &token], "");
+        assert_eq!(result.code, 0, "{help}: {result:?}");
+        assert!(result.stdout.contains("Troy Barnes"));
+        assert!(!result.stdout.contains("Usage:"));
+        assert!(result.stderr.is_empty());
+    }
+}
+
+#[test]
+fn help_takes_precedence_over_version_and_input() {
+    let result = execute(
+        &[
+            "--help",
+            "--version",
+            "--algorithm",
+            "HS256",
+            "--sig=false",
+            "not-a-token",
+        ],
+        "",
+    );
+    assert_eq!(result.code, 0);
+    assert!(result.stdout.contains("Usage:"));
+    assert!(!result.stdout.contains("jwtdebug version "));
+    assert!(result.stderr.is_empty());
 }
 
 #[test]
@@ -296,6 +358,25 @@ fn diagnostics_escape_terminal_control_sequences() {
     assert!(!invalid.stderr.contains(['\u{1b}', '\u{7}']));
 
     let key = key_file(b"test-secret-key-at-least-32-bytes-long!");
+    let unsupported = execute(
+        &[
+            "--verify",
+            "--algorithm",
+            unsafe_text,
+            "--key-file",
+            key.path().to_str().expect("UTF-8 path"),
+            &unsigned_token("Troy Barnes"),
+        ],
+        "",
+    );
+    assert_eq!(unsupported.code, 3);
+    assert!(
+        unsupported
+            .stderr
+            .contains(r"unexpected signing method: \u{1b}]0;Greendale\u{7}")
+    );
+    assert!(!unsupported.stderr.contains(['\u{1b}', '\u{7}']));
+
     let mismatched = token(json!({ "alg": unsafe_text }), json!({}), &[]);
     let result = execute(
         &[

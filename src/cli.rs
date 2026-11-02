@@ -1,6 +1,6 @@
 use std::ffi::OsString;
 
-use clap::{ArgAction, CommandFactory, Parser, error::ErrorKind};
+use clap::{CommandFactory, Parser, error::ErrorKind};
 
 pub const VERSION: &str = match option_env!("JWTDEBUG_VERSION") {
     Some(version) => version,
@@ -39,12 +39,20 @@ For more information, see: https://github.com/rselbach/jwtdebug"#;
 #[derive(Debug, Parser)]
 #[command(
     name = "jwtdebug",
+    disable_help_flag = true,
     disable_version_flag = true,
     about = "JWT Debug Tool - Decode and analyze JWT tokens",
     after_help = AFTER_HELP
 )]
 struct Args {
-    #[arg(short = 'H', long, action = ArgAction::SetTrue, help = "show token header")]
+    #[arg(
+        short = 'H',
+        long,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        help = "show token header"
+    )]
     header: bool,
 
     #[arg(
@@ -58,19 +66,53 @@ struct Args {
     )]
     claims: bool,
 
-    #[arg(short = 's', long, action = ArgAction::SetTrue, help = "show token signature")]
-    signature: bool,
+    #[arg(
+        short = 's',
+        long,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        help = "show token signature"
+    )]
+    signature: Option<bool>,
 
-    #[arg(short = 'a', long = "all", action = ArgAction::SetTrue, help = "show all token parts and info")]
+    #[arg(
+        short = 'a',
+        long = "all",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        help = "show all token parts and info"
+    )]
     show_all: bool,
 
-    #[arg(short = 'e', long, action = ArgAction::SetTrue, help = "check token expiration status")]
-    expiration: bool,
+    #[arg(
+        short = 'e',
+        long,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        help = "check token expiration status"
+    )]
+    expiration: Option<bool>,
 
-    #[arg(long = "raw-claims", action = ArgAction::SetTrue, help = "output only raw claims JSON (for piping to jq)")]
+    #[arg(
+        long = "raw-claims",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        help = "output only raw claims JSON (for piping to jq)"
+    )]
     raw_claims: bool,
 
-    #[arg(short = 'V', long = "verify", action = ArgAction::SetTrue, help = "verify token signature (requires --key-file)")]
+    #[arg(
+        short = 'V',
+        long = "verify",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        help = "verify token signature (requires --key-file)"
+    )]
     verify_signature: bool,
 
     #[arg(
@@ -88,29 +130,92 @@ struct Args {
     )]
     key_file: Option<String>,
 
-    #[arg(long = "ignore-expiration", action = ArgAction::SetTrue, help = "ignore token expiration when verifying")]
-    ignore_expiration: bool,
+    #[arg(
+        long = "ignore-expiration",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        help = "ignore token expiration when verifying"
+    )]
+    ignore_expiration: Option<bool>,
 
-    #[arg(long, action = ArgAction::SetTrue, help = "disable smart extraction (expect exact JWT input)")]
+    #[arg(
+        long,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        help = "disable smart extraction (expect exact JWT input)"
+    )]
     strict: bool,
 
-    #[arg(long = "version", action = ArgAction::SetTrue, help = "show version information")]
+    #[arg(
+        long = "version",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        help = "show version information"
+    )]
     show_version: bool,
 
-    #[arg(short = 'q', long, action = ArgAction::SetTrue, help = "suppress informational notices")]
+    #[arg(
+        short = 'q',
+        long,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        help = "suppress informational notices"
+    )]
     quiet: bool,
 
-    #[arg(short = 'v', long, action = ArgAction::SetTrue, help = "enable verbose output for debugging")]
+    #[arg(
+        short = 'v',
+        long,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        help = "enable verbose output for debugging"
+    )]
     verbose: bool,
 
     #[arg(long = "key", hide = true)]
     deprecated_key: Option<String>,
 
-    #[arg(long = "expiry", hide = true, action = ArgAction::SetTrue)]
-    deprecated_expiry: bool,
+    #[arg(
+        long = "sig",
+        hide = true,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true"
+    )]
+    deprecated_signature: Option<bool>,
 
-    #[arg(long = "ignore-exp", hide = true, action = ArgAction::SetTrue)]
-    deprecated_ignore_expiration: bool,
+    #[arg(
+        long = "expiry",
+        hide = true,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true"
+    )]
+    deprecated_expiry: Option<bool>,
+
+    #[arg(
+        long = "ignore-exp",
+        hide = true,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true"
+    )]
+    deprecated_ignore_expiration: Option<bool>,
+
+    #[arg(
+        short = 'h',
+        long = "help",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        help = "Print help"
+    )]
+    show_help: bool,
 
     #[arg(value_name = "token")]
     tokens: Vec<String>,
@@ -126,6 +231,7 @@ pub struct Flags {
     pub expiration: bool,
     pub ignore_expiration: bool,
     pub verify_signature: bool,
+    pub show_help: bool,
     pub show_version: bool,
     pub quiet: bool,
     pub verbose: bool,
@@ -139,13 +245,17 @@ pub struct ParsedArgs {
     pub warnings: Vec<&'static str>,
 }
 
+pub fn help_text() -> String {
+    Args::command().render_long_help().to_string()
+}
+
 pub fn parse<I, T>(args: I) -> Result<ParsedArgs, clap::Error>
 where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
     let args = Args::try_parse_from(normalize_single_dash_long_flags(args))?;
-    if args.algorithm.is_some() && !args.verify_signature {
+    if !args.show_help && args.algorithm.is_some() && !args.verify_signature {
         return Err(clap::Error::raw(
             ErrorKind::MissingRequiredArgument,
             "--algorithm requires --verify",
@@ -156,10 +266,13 @@ where
     if args.deprecated_key.is_some() {
         warnings.push("Warning: --key is deprecated, use --key-file");
     }
-    if args.deprecated_expiry {
+    if args.deprecated_signature.is_some() {
+        warnings.push("Warning: --sig is deprecated, use --signature");
+    }
+    if args.deprecated_expiry.is_some() {
         warnings.push("Warning: --expiry is deprecated, use --expiration");
     }
-    if args.deprecated_ignore_expiration {
+    if args.deprecated_ignore_expiration.is_some() {
         warnings.push("Warning: --ignore-exp is deprecated, use --ignore-expiration");
     }
 
@@ -169,10 +282,19 @@ where
             algorithm: args.algorithm,
             header: args.header || args.show_all,
             claims: args.claims || args.show_all,
-            signature: args.signature || args.show_all,
-            expiration: args.expiration || args.deprecated_expiry || args.show_all,
-            ignore_expiration: args.ignore_expiration || args.deprecated_ignore_expiration,
+            signature: args
+                .signature
+                .or(args.deprecated_signature)
+                .unwrap_or(false)
+                || args.show_all,
+            expiration: args.expiration.or(args.deprecated_expiry).unwrap_or(false)
+                || args.show_all,
+            ignore_expiration: args
+                .ignore_expiration
+                .or(args.deprecated_ignore_expiration)
+                .unwrap_or(false),
             verify_signature: args.verify_signature,
+            show_help: args.show_help,
             show_version: args.show_version,
             quiet: args.quiet,
             verbose: args.verbose,
@@ -235,6 +357,102 @@ mod tests {
     use super::*;
 
     #[test]
+    fn boolean_defaults_are_preserved() {
+        let parsed = parse(Vec::<&str>::new()).expect("parse default flags");
+        assert_eq!(
+            parsed.flags,
+            Flags {
+                key_file: None,
+                algorithm: None,
+                header: false,
+                claims: true,
+                signature: false,
+                expiration: false,
+                ignore_expiration: false,
+                verify_signature: false,
+                show_help: false,
+                show_version: false,
+                quiet: false,
+                verbose: false,
+                raw_claims: false,
+                strict: false,
+            }
+        );
+        assert!(parsed.warnings.is_empty());
+    }
+
+    #[test]
+    fn boolean_flags_accept_optional_values_after_equals() {
+        type IsEnabled = fn(&Flags) -> bool;
+        let cases: [(&[&str], IsEnabled); 16] = [
+            (&["-header", "--header", "-H"], |flags| flags.header),
+            (&["-claims", "--claims", "-c"], |flags| flags.claims),
+            (&["-signature", "--signature", "-s"], |flags| {
+                flags.signature
+            }),
+            (&["-all", "--all", "-a"], |flags| flags.header),
+            (&["-expiration", "--expiration", "-e"], |flags| {
+                flags.expiration
+            }),
+            (&["-raw-claims", "--raw-claims"], |flags| flags.raw_claims),
+            (&["-verify", "--verify", "-V"], |flags| {
+                flags.verify_signature
+            }),
+            (&["-ignore-expiration", "--ignore-expiration"], |flags| {
+                flags.ignore_expiration
+            }),
+            (&["-strict", "--strict"], |flags| flags.strict),
+            (&["-version", "--version"], |flags| flags.show_version),
+            (&["-help", "--help", "-h"], |flags| flags.show_help),
+            (&["-quiet", "--quiet", "-q"], |flags| flags.quiet),
+            (&["-verbose", "--verbose", "-v"], |flags| flags.verbose),
+            (&["-sig", "--sig"], |flags| flags.signature),
+            (&["-expiry", "--expiry"], |flags| flags.expiration),
+            (&["-ignore-exp", "--ignore-exp"], |flags| {
+                flags.ignore_expiration
+            }),
+        ];
+        for (forms, is_enabled) in cases {
+            for form in forms {
+                for (suffix, want) in [("", true), ("=true", true), ("=false", false)] {
+                    let argument = format!("{form}{suffix}");
+                    let parsed = parse([argument.as_str(), "false"])
+                        .unwrap_or_else(|error| panic!("{argument}: {error}"));
+                    assert_eq!(is_enabled(&parsed.flags), want, "{argument}");
+                    assert_eq!(parsed.tokens, ["false"], "{argument}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn all_overrides_explicitly_disabled_display_flags() {
+        for all in ["-all", "--all=true", "-a"] {
+            let parsed = parse([
+                all,
+                "--header=false",
+                "--claims=false",
+                "--signature=false",
+                "--sig=false",
+                "--expiration=false",
+                "--expiry=false",
+            ])
+            .expect("parse disabled display flags with all");
+            assert!(parsed.flags.header);
+            assert!(parsed.flags.claims);
+            assert!(parsed.flags.signature);
+            assert!(parsed.flags.expiration);
+        }
+
+        let parsed = parse(["--all=false", "--claims=false", "--signature=true"])
+            .expect("parse disabled all flag");
+        assert!(!parsed.flags.header);
+        assert!(!parsed.flags.claims);
+        assert!(parsed.flags.signature);
+        assert!(!parsed.flags.expiration);
+    }
+
+    #[test]
     fn supports_all_legacy_argument_forms() {
         let parsed =
             parse(["-all", "-claims=false", "-expiry", "token"]).expect("parse compatible flags");
@@ -261,5 +479,50 @@ mod tests {
     fn current_key_option_wins_over_deprecated_alias() {
         let parsed = parse(["--key-file", "new", "--key", "old"]).expect("parse key options");
         assert_eq!(parsed.flags.key_file.as_deref(), Some("new"));
+    }
+
+    #[test]
+    fn deprecated_boolean_aliases_warn_when_false() {
+        for (name, warning) in [
+            ("sig", "Warning: --sig is deprecated, use --signature"),
+            (
+                "expiry",
+                "Warning: --expiry is deprecated, use --expiration",
+            ),
+            (
+                "ignore-exp",
+                "Warning: --ignore-exp is deprecated, use --ignore-expiration",
+            ),
+        ] {
+            for prefix in ["-", "--"] {
+                let argument = format!("{prefix}{name}=false");
+                let parsed = parse([&argument]).expect("parse disabled deprecated alias");
+                assert_eq!(parsed.warnings, [warning], "{argument}");
+            }
+        }
+    }
+
+    #[test]
+    fn current_boolean_options_win_over_deprecated_aliases_in_both_orders() {
+        type IsEnabled = fn(&Flags) -> bool;
+        let cases: [(&str, &str, IsEnabled); 3] = [
+            ("signature", "sig", |flags| flags.signature),
+            ("expiration", "expiry", |flags| flags.expiration),
+            ("ignore-expiration", "ignore-exp", |flags| {
+                flags.ignore_expiration
+            }),
+        ];
+        for (current, deprecated, is_enabled) in cases {
+            for prefix in ["-", "--"] {
+                for want in [false, true] {
+                    let current = format!("{prefix}{current}={want}");
+                    let deprecated = format!("{prefix}{deprecated}={}", !want);
+                    for arguments in [[&current, &deprecated], [&deprecated, &current]] {
+                        let parsed = parse(arguments).expect("parse conflicting boolean options");
+                        assert_eq!(is_enabled(&parsed.flags), want, "{arguments:?}");
+                    }
+                }
+            }
+        }
     }
 }
