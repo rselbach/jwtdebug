@@ -1,0 +1,312 @@
+namespace jwtdebug
+
+struct CliResult {
+    code: u8
+    stdout: str
+    stderr: str
+}
+
+priv fn make_raw_token(header: str, claims: str, sig: [u8]) -> str {
+    let hb = std.bytes.of_str(header)
+    let cb = std.bytes.of_str(claims)
+    "${std.enc.base64_str(hb.view_of(), .UrlNoPad)}.${std.enc.base64_str(cb.view_of(), .UrlNoPad)}.${std.enc.base64_str(sig, .UrlNoPad)}"
+}
+
+priv fn unsigned_token(subject: str) -> str {
+    let sub_json = std.json.encode(subject)
+    let empty: [u8; 0] = []
+    make_raw_token("{\"alg\":\"none\",\"typ\":\"JWT\"}", "{\"sub\":$sub_json}", empty)
+}
+
+priv fn signed_hmac_token(secret: [u8], claims_json: str) -> str {
+    let hb = std.bytes.of_str("{\"alg\":\"HS256\",\"typ\":\"JWT\"}")
+    let cb = std.bytes.of_str(claims_json)
+    let si = "${std.enc.base64_str(hb.view_of(), .UrlNoPad)}.${std.enc.base64_str(cb.view_of(), .UrlNoPad)}"
+    let sib = std.bytes.of_str(si)
+    let mac = std.crypto.hmac_sha256(secret, sib.view_of())
+    "$si.${std.enc.base64_str(mac, .UrlNoPad)}"
+}
+
+priv fn exec_cli(args: Vec<str>, stdin_text: str) -> CliResult needs { std.sys.Fs } fails { std.Malformed } {
+    provide { std.sys.Stdio.Capture, std.sys.Clock.Fixed } {
+        std.sys.Stdio.Capture.feed_text(stdin_text)
+        let code = run_app(args, false)
+        CliResult {
+            code
+            stdout: std.sys.Stdio.Capture.stdout_text()?
+            stderr: std.sys.Stdio.Capture.stderr_text()?
+        }
+    }
+}
+
+test "display modes and unverified notice match cli contract" {
+    provide { std.sys.MemFs } {
+        let tok = unsigned_token("Abed Nadir")
+        let def = exec_cli([tok.clone()], "")?
+        assert def.code == 0
+        assert def.stdout.contains("CLAIMS:")
+        assert def.stdout.contains("Abed Nadir")
+        assert !def.stdout.contains("HEADER:")
+        assert def.stderr.contains("claims are unverified")
+
+        let all = exec_cli(["--quiet", "--all", tok.clone()], "")?
+        assert all.stdout.contains("HEADER:")
+        assert all.stdout.contains("CLAIMS:")
+        assert all.stdout.contains("SIGNATURE:")
+        assert all.stdout.contains("EXPIRATION:")
+        assert all.stderr.is_empty()
+
+        let raw = exec_cli(["--raw-claims", tok], "")?
+        assert raw.code == 0
+        assert !raw.stdout.contains("CLAIMS:")
+        assert raw.stderr.is_empty()
+        let _v = std.json.Value.parse(raw.stdout)?
+    }
+}
+
+test "deprecated signature aliases follow boolean values and warn" {
+    provide { std.sys.MemFs } {
+        let tok = unsigned_token("Troy Barnes")
+        let aliases: Vec<str> = ["-sig", "--sig", "-sig=true", "--sig=true", "-sig=false", "--sig=false"]
+        let wants: Vec<bool> = [true, true, true, true, false, false]
+        for i in 0..aliases.len() {
+            let res = exec_cli(["--quiet", "--claims=false", aliases[i].clone(), tok.clone()], "")?
+            assert res.code == 0
+            assert res.stdout.contains("SIGNATURE:") == wants[i]
+            assert !res.stdout.contains("CLAIMS:")
+            assert res.stderr == "Warning: --sig is deprecated, use --signature\n"
+        }
+    }
+}
+
+test "smart extraction and strict mode handle wrapped tokens" {
+    provide { std.sys.MemFs } {
+        let tok = unsigned_token("Pierce Hawthorne")
+        let wrapped: Vec<str> = [
+            "Bearer $tok",
+            "Set-Cookie: session=$tok; HttpOnly",
+            "{\"access_token\":\"$tok\"}"
+        ]
+        for w in wrapped {
+            let res = exec_cli(["--quiet", w.clone()], "")?
+            assert res.code == 0
+            assert res.stdout.contains("Pierce Hawthorne")
+        }
+        let strict = exec_cli(["--strict", "Bearer $tok"], "")?
+        assert strict.code == 2
+    }
+}
+
+test "every input is processed and first failure wins" {
+    provide { std.sys.MemFs } {
+        let first = unsigned_token("First Token")
+        let last = unsigned_token("Last Token")
+        let r1 = exec_cli(["--quiet", first, "not-a-token", last], "")?
+        assert r1.code == 2
+        assert r1.stdout.contains("First Token")
+        assert r1.stdout.contains("Last Token")
+
+        let secret = std.bytes.of_str("test-secret-key-at-least-32-bytes-long!")
+        let signed = signed_hmac_token(secret.view_of(), "{\"sub\":\"Signed Token\"}")
+        let wrong = std.bytes.of_str("wrong-secret-key-at-least-32-bytes!!!!!")
+        std.sys.Fs.write("/wrong.key", std.bytes.of_str("wrong-secret-key-at-least-32-bytes!!!!!"))?
+        let r2 = exec_cli(["--verify", "--algorithm", "HS256", "--key-file", "/wrong.key", "not-a-token", signed], "")?
+        let _w = wrong
+        assert r2.code == 2
+        assert r2.stderr.contains("invalid token format")
+        assert r2.stderr.contains("signature is invalid")
+    }
+}
+
+test "stdin marker is ordered and may only appear once" {
+    provide { std.sys.MemFs } {
+        let arg_tok = unsigned_token("Argument Token")
+        let piped = unsigned_token("Stdin Token")
+        let r1 = exec_cli(["--quiet", arg_tok, "-"], "$piped\n")?
+        assert r1.code == 0
+        assert r1.stdout.contains("Argument Token")
+        assert r1.stdout.contains("Stdin Token")
+
+        let dup = exec_cli(["--quiet", "-", "-"], "$piped\n")?
+        assert dup.code == 1
+        assert dup.stdout.contains("Stdin Token")
+        assert dup.stderr.contains("may only be specified once")
+    }
+}
+
+test "oversized stdin lines are drained before processing next token" {
+    provide { std.sys.MemFs } {
+        let valid = unsigned_token("After Oversized Input")
+        let big = std.bytes.Bytes.with_capacity(1024 * 1024 + 1)
+        for _i in 0u64..(1024u64 * 1024u64 + 1u64) { big.push_byte('x') }
+        let big_str = big.to_str()?
+        let res = exec_cli(["--quiet"], "$big_str\n$valid\n")?
+        assert res.code == 2
+        assert res.stderr.contains("exceeds maximum size")
+        assert res.stdout.contains("After Oversized Input")
+    }
+}
+
+test "help version and argument errors use expected streams" {
+    provide { std.sys.MemFs } {
+        let helps: Vec<str> = ["--help", "-help", "-h", "--help=true", "-help=true", "-h=true"]
+        for h in helps {
+            let res = exec_cli([h.clone()], "")?
+            assert res.code == 0
+            assert res.stderr.is_empty()
+            assert res.stdout.contains("Usage: jwtdebug [OPTIONS] [token]...")
+            assert res.stdout.contains("Exit codes:")
+            assert res.stdout.contains("-h, --help")
+            assert !res.stdout.contains("--sig[")
+        }
+
+        let ver = exec_cli(["--version"], "")?
+        assert ver.code == 0
+        assert ver.stdout.starts_with("jwtdebug version ")
+
+        let err = exec_cli(["--algorithm", "HS256"], "")?
+        assert err.code == 1
+        assert err.stderr.contains("--algorithm requires --verify")
+    }
+}
+
+test "false help flags process following token" {
+    provide { std.sys.MemFs } {
+        let tok = unsigned_token("Troy Barnes")
+        let helps: Vec<str> = ["--help=false", "-help=false", "-h=false"]
+        for h in helps {
+            let res = exec_cli(["--quiet", h.clone(), tok.clone()], "")?
+            assert res.code == 0
+            assert res.stdout.contains("Troy Barnes")
+            assert !res.stdout.contains("Usage:")
+            assert res.stderr.is_empty()
+        }
+    }
+}
+
+test "help takes precedence over version and input" {
+    provide { std.sys.MemFs } {
+        let res = exec_cli(["--help", "--version", "--algorithm", "HS256", "--sig=false", "not-a-token"], "")?
+        assert res.code == 0
+        assert res.stdout.contains("Usage:")
+        assert !res.stdout.contains("jwtdebug version ")
+        assert res.stderr.is_empty()
+    }
+}
+
+test "hmac verification succeeds warns once and fails closed" {
+    provide { std.sys.MemFs } {
+        let secret = std.bytes.of_str("too-short")
+        let signed = signed_hmac_token(secret.view_of(), "{\"sub\":\"Verified Claims\"}")
+        std.sys.Fs.write("/short.key", secret)?
+        let res = exec_cli(["--verify", "--algorithm", "HS256", "--key-file", "/short.key", signed.clone(), signed.clone()], "")?
+        assert res.code == 0
+        // Count occurrences of Warning: HMAC key (should be 1)
+        let first_w = res.stderr.find("Warning: HMAC key")?
+        let rest_w: view str = res.stderr[(first_w + 1)..]
+        assert !rest_w.contains("Warning: HMAC key")
+        // Count occurrences of Signature verified successfully (should be 2)
+        let first_ok = res.stdout.find("Signature verified successfully")?
+        let rest_ok: view str = res.stdout[(first_ok + 1)..]
+        assert rest_ok.contains("Signature verified successfully")
+
+        std.sys.Fs.write("/wrong2.key", std.bytes.of_str("wrong-secret-key-at-least-32-bytes!!"))?
+        let fail_res = exec_cli(["--raw-claims", "--verify", "--algorithm", "HS256", "--key-file", "/wrong2.key", signed], "")?
+        assert fail_res.code == 3
+        assert fail_res.stdout.is_empty()
+        assert fail_res.stderr.contains("signature is invalid")
+    }
+}
+
+test "hmac key newlines are preserved and explained on failure" {
+    provide { std.sys.MemFs } {
+        let secret_nl = std.bytes.of_str("Greendale Community College secret\n")
+        let secret_no_nl = std.bytes.of_str("Greendale Community College secret")
+        std.sys.Fs.write("/nl.key", secret_nl)?
+
+        let ok_tok = signed_hmac_token(secret_nl.view_of(), "{\"sub\":\"Troy Barnes\"}")
+        let r_ok = exec_cli(["--raw-claims", "--verify", "--algorithm", "HS256", "--key-file", "/nl.key", ok_tok], "")?
+        assert r_ok.code == 0
+        assert r_ok.stdout.contains("Troy Barnes")
+        assert r_ok.stderr.is_empty()
+
+        let bad_tok = signed_hmac_token(secret_no_nl.view_of(), "{\"sub\":\"Troy Barnes\"}")
+        let r_bad = exec_cli(["--raw-claims", "--verify", "--algorithm", "HS256", "--key-file", "/nl.key", bad_tok], "")?
+        assert r_bad.code == 3
+        assert r_bad.stdout.is_empty()
+        assert r_bad.stderr.contains("key file ends with a newline")
+    }
+}
+
+test "verification configuration errors exit three" {
+    provide { std.sys.MemFs } {
+        let tok = unsigned_token("Missing Configuration")
+        std.sys.Fs.write("/valid.key", std.bytes.of_str("test-secret-key-at-least-32-bytes-long!"))?
+
+        let mk = exec_cli(["--verify", tok.clone()], "")?
+        assert mk.code == 3
+        assert mk.stderr.contains("key file not provided")
+
+        let ma = exec_cli(["--verify", "--key-file", "/valid.key", tok.clone()], "")?
+        assert ma.code == 3
+        assert ma.stderr.contains("expected signing algorithm")
+
+        let unsup = exec_cli(["--verify", "--algorithm", "none", "--key-file", "/valid.key", tok], "")?
+        assert unsup.code == 3
+        assert unsup.stderr.contains("unexpected signing method: none")
+    }
+}
+
+test "diagnostics escape terminal control sequences" {
+    provide { std.sys.MemFs } {
+        let bad = "\x1b]0;Greendale\x07"
+        let r1 = exec_cli(["$bad-invalid"], "")?
+        assert r1.code == 2
+        assert r1.stderr.contains("\\u{1b}]0;Greendale\\u{7}")
+        assert !r1.stderr.contains("\x1b")
+
+        std.sys.Fs.write("/esc.key", std.bytes.of_str("test-secret-key-at-least-32-bytes-long!"))?
+        let r2 = exec_cli(["--verify", "--algorithm", bad.clone(), "--key-file", "/esc.key", unsigned_token("Troy Barnes")], "")?
+        assert r2.code == 3
+        assert r2.stderr.contains("unexpected signing method: \\u{1b}]0;Greendale\\u{7}")
+        assert !r2.stderr.contains("\x1b")
+
+        let empty: [u8; 0] = []
+        let bad_json = std.json.encode(bad)
+        let mismatched = make_raw_token("{\"alg\":$bad_json}", "{}", empty)
+        let r3 = exec_cli(["--verify", "--algorithm", "HS256", "--key-file", "/esc.key", mismatched], "")?
+        assert r3.code == 3
+        assert r3.stderr.contains("\\u{1b}]0;Greendale\\u{7}")
+        assert !r3.stderr.contains("\x1b")
+    }
+}
+
+layer FailStdoutOther: std.sys.Stdio needs { std.sys.Stdio } {
+    fn write_out(_bytes: [u8]) fails { std.sys.IoError } {
+        fail std.sys.IoError { kind: .Other { code: 5 }, path: "<stdout>" }
+    }
+    ..
+}
+
+layer FailStdoutBrokenPipe: std.sys.Stdio needs { std.sys.Stdio } {
+    fn write_out(_bytes: [u8]) fails { std.sys.IoError } {
+        fail std.sys.IoError { kind: .BrokenPipe, path: "<stdout>" }
+    }
+    ..
+}
+
+test "output failures are independent and broken pipes exit successfully" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture, FailStdoutOther } {
+        let tok = unsigned_token("Output Failure")
+        let code = run_app([tok], false)
+        assert code == 1
+        let stderr = std.sys.Stdio.Capture.stderr_text()?
+        assert stderr.contains("claims are unverified")
+    }
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture, FailStdoutBrokenPipe } {
+        let code = run_app(["--help"], false)
+        assert code == 0
+        let stderr = std.sys.Stdio.Capture.stderr_text()?
+        assert stderr.is_empty()
+    }
+}

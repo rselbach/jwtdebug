@@ -1,0 +1,384 @@
+namespace jwtdebug
+
+enum VerifierState {
+    Unset
+    Ready(Verifier)
+    Failed(str)
+}
+
+enum InputLine {
+    Data(Vec<u8>)
+    Oversized
+    Eof
+}
+
+struct StdinReader {
+    buf: std.bytes.Bytes
+    pos: u64
+    eof: bool
+}
+
+priv fn stdin_reader_new() -> StdinReader {
+    StdinReader { buf: std.bytes.Bytes.new(), pos: 0, eof: false }
+}
+
+priv fn read_input_line(mut r: StdinReader) -> InputLine needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let data = std.bytes.Bytes.new()
+    let oversized = false
+    let saw_data = false
+    loop {
+        if (r.pos >= r.buf.len()) {
+            if (r.eof) {
+                break
+            }
+            r.buf.clear()
+            r.pos = 0
+            let n = std.sys.Stdio.read_in(mut r.buf)?
+            if (n == 0) {
+                r.eof = true
+                break
+            }
+        }
+        saw_data = true
+        let view_b = r.buf.view_of()
+        let nl: Option<u64> = .None
+        let idx = r.pos
+        while (idx < view_b.len) {
+            if (view_b[idx] == '\n') {
+                nl = .Some(idx)
+                break
+            }
+            idx += 1
+        }
+        let end = match nl {
+            .Some(nl_idx) => nl_idx + 1
+            .None => view_b.len
+        }
+        let consumed = end - r.pos
+        if (!oversized) {
+            if (data.len() + consumed > MAX_INPUT_SIZE + 2) {
+                oversized = true
+                data.clear()
+            } else {
+                data.push_bytes(view_b[r.pos..end])
+            }
+        }
+        r.pos = end
+        if (nl.is_some()) {
+            if (oversized) {
+                return .Oversized
+            } else {
+                return .Data(std.bytes.Bytes.into_vec(move data))
+            }
+        }
+    }
+    if (!saw_data) {
+        .Eof
+    } else if (oversized) {
+        .Oversized
+    } else {
+        .Data(std.bytes.Bytes.into_vec(move data))
+    }
+}
+
+pub fn run_app(args: Vec<str>, stdin_is_terminal: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+    let output = Output.new()
+    let exit_code = run_inner(args, stdin_is_terminal, mut output)
+    let errors = output.finish()
+    match errors {
+        .None => exit_code
+        .Some(errs) => {
+            if (errs.only_broken_pipes()) {
+                EXIT_SUCCESS
+            } else {
+                std.sys.Stdio.eprintln("Error: failed to write output: ${errs.format()}")
+                EXIT_ERROR
+            }
+        }
+    }
+}
+
+priv fn run_inner(args: Vec<str>, stdin_is_terminal: bool, mut output: Output) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+    let parsed = try {
+        parse_args(args)?
+    } catch {
+        CliError { message } => {
+            output.stderr_line(message)
+            return EXIT_ERROR
+        }
+    }
+
+    if (parsed.flags.show_help) {
+        output.stdout_text(help_text())
+        return EXIT_SUCCESS
+    }
+    for warning in parsed.warnings {
+        output.stderr_line(warning)
+    }
+    if (parsed.flags.show_version) {
+        print_version(parsed.flags, mut output)
+        return EXIT_SUCCESS
+    }
+
+    let verifier_state: VerifierState = .Unset
+    let reader = stdin_reader_new()
+    process_inputs(parsed.flags, parsed.tokens, stdin_is_terminal, mut verifier_state, mut reader, mut output)
+}
+
+priv fn print_version(flags: Flags, mut output: Output) needs { std.sys.Stdio } {
+    let ver = VERSION.strip_prefix("v") ?? VERSION
+    output.stdout_line("jwtdebug version $ver")
+    if (flags.verbose || COMMIT != "unknown") {
+        output.stdout_line("  commit:     $COMMIT")
+        output.stdout_line("  built:      $BUILD_DATE")
+    }
+}
+
+priv fn retain_first_failure(seen: u8, current: u8) -> u8 {
+    if (seen == EXIT_SUCCESS) { current } else { seen }
+}
+
+priv fn process_inputs(
+    flags: Flags,
+    tokens: Vec<str>,
+    stdin_is_terminal: bool,
+    mut verifier_state: VerifierState,
+    mut reader: StdinReader,
+    mut output: Output
+) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+    if (tokens.is_empty()) {
+        return process_stdin(flags, stdin_is_terminal, false, mut verifier_state, mut reader, mut output)
+    }
+    let exit_code: u8 = EXIT_SUCCESS
+    let stdin_consumed = false
+    for tok in tokens {
+        let current = if (tok == "-") {
+            if (stdin_consumed) {
+                output.stderr_line("Error: stdin marker '-' may only be specified once")
+                EXIT_ERROR
+            } else {
+                stdin_consumed = true
+                process_stdin(flags, stdin_is_terminal, true, mut verifier_state, mut reader, mut output)
+            }
+        } else {
+            process_token(flags, tok, mut verifier_state, mut output)
+        }
+        exit_code = retain_first_failure(exit_code, current)
+    }
+    exit_code
+}
+
+priv fn process_stdin(
+    flags: Flags,
+    stdin_is_terminal: bool,
+    explicit: bool,
+    mut verifier_state: VerifierState,
+    mut reader: StdinReader,
+    mut output: Output
+) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+    if (stdin_is_terminal) {
+        if (!explicit) {
+            print_usage_hint(mut output)
+            return EXIT_ERROR
+        }
+        if (!flags.quiet) {
+            output.stderr_line("Reading token from stdin... (press Ctrl+D when done)")
+        }
+    }
+
+    let has_token = false
+    let exit_code: u8 = EXIT_SUCCESS
+    loop {
+        let line = try {
+            read_input_line(mut reader)?
+        } catch {
+            err => {
+                output.stderr_line("Error: failed to read stdin: ${err.kind.message()}")
+                return retain_first_failure(exit_code, EXIT_ERROR)
+            }
+        }
+        match line {
+            .Eof => break
+            .Oversized => {
+                has_token = true
+                print_oversized_input(mut output)
+                exit_code = retain_first_failure(exit_code, EXIT_INVALID_TOKEN)
+            }
+            .Data(bytes) => {
+                let text = match (try std.text.from_utf8(bytes)).ok() {
+                    .Some(s) => s
+                    .None => {
+                        has_token = true
+                        output.stderr_line("Error: token input is not valid UTF-8")
+                        exit_code = retain_first_failure(exit_code, EXIT_INVALID_TOKEN)
+                        continue
+                    }
+                }
+                let trimmed = text.trim()
+                if (!trimmed.is_empty()) {
+                    has_token = true
+                    let current = process_token(flags, trimmed, mut verifier_state, mut output)
+                    exit_code = retain_first_failure(exit_code, current)
+                }
+            }
+        }
+    }
+    if (!has_token) {
+        output.stderr_line("Error: no token provided on stdin")
+        EXIT_ERROR
+    } else {
+        exit_code
+    }
+}
+
+priv fn process_token(
+    flags: Flags,
+    input: str,
+    mut verifier_state: VerifierState,
+    mut output: Output
+) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+    if (input.trim().len() > MAX_INPUT_SIZE) {
+        print_oversized_input(mut output)
+        return EXIT_INVALID_TOKEN
+    }
+    let parsed = try {
+        resolve_token(input, flags.strict)?
+    } catch {
+        err => {
+            output.stderr_line("Error: ${err.format()}")
+            return EXIT_INVALID_TOKEN
+        }
+    }
+    log_parsed_token(flags, input, parsed, mut output)
+
+    if (flags.verify_signature) {
+        let kf_disp = flags.key_file ?? ""
+        log_verbose(flags, "verifying signature with key file \"$kf_disp\" (ignore-expiration=${flags.ignore_expiration})", mut output)
+        if (verifier_state is .Unset) {
+            try {
+                let v = Verifier.new(flags.key_file, flags.algorithm, flags.ignore_expiration)?
+                match v.weak_hmac_key_warning() {
+                    .Some(w) => {
+                        output.stderr_line("Warning: HMAC key is ${w.actual} bytes; RFC 7518 requires at least ${w.minimum} for this algorithm")
+                    }
+                    .None => {}
+                }
+                verifier_state = .Ready(v)
+            } catch {
+                err => {
+                    verifier_state = .Failed(err.format())
+                }
+            }
+        }
+        let verify_err: Option<str> = match verifier_state {
+            .Failed(msg) => .Some(msg.clone())
+            .Ready(v) => {
+                try {
+                    v.verify(parsed, UnixTime.now())?
+                    .None
+                } catch {
+                    err => .Some(err.format())
+                }
+            }
+            .Unset => .Some("verifier not initialized")
+        }
+        match verify_err {
+            .Some(msg) => {
+                output.stderr_line("Signature verification failed: $msg")
+                return EXIT_VERIFICATION_FAIL
+            }
+            .None => log_verbose(flags, "signature verification succeeded", mut output)
+        }
+    }
+
+    if (flags.raw_claims) {
+        try {
+            let pretty = pretty_json(parsed.claims_raw)?
+            output.stdout_line(pretty)
+            return EXIT_SUCCESS
+        } catch {
+            bad => {
+                output.stderr_line("Error: failed to encode claims as JSON: ${bad.format()}")
+                return EXIT_ERROR
+            }
+        }
+    }
+
+    if (!flags.verify_signature && !flags.quiet) {
+        output.stderr_line("Note: claims are unverified. Use --verify --key-file --algorithm to validate.")
+    }
+    if (flags.header && !print_json_block("HEADER", parsed.header_raw, mut output)) {
+        return EXIT_ERROR
+    }
+    if (flags.claims && !print_json_block("CLAIMS", parsed.claims_raw, mut output)) {
+        return EXIT_ERROR
+    }
+    if (flags.signature) {
+        let sig_raw = std.json.encode(parsed.signature)
+        let sig_json = "{\"raw\":$sig_raw}"
+        if (!print_json_block("SIGNATURE", sig_json, mut output)) {
+            return EXIT_ERROR
+        }
+    }
+    if (flags.expiration) {
+        check_expiration(parsed.claims, UnixTime.now(), mut output)
+    }
+    if (flags.verify_signature) {
+        output.stdout_line("Signature verified successfully")
+    }
+    EXIT_SUCCESS
+}
+
+priv fn print_json_block(name: str, raw: str, mut output: Output) -> bool needs { std.sys.Stdio } {
+    try {
+        let pretty = pretty_json(raw)?
+        output.stdout_line("$name:")
+        output.stdout_line(pretty)
+        output.stdout_line("")
+        true
+    } catch {
+        bad => {
+            output.stderr_line("Error: failed to encode $name as JSON: ${bad.format()}")
+            false
+        }
+    }
+}
+
+priv fn print_oversized_input(mut output: Output) needs { std.sys.Stdio } {
+    output.stderr_line("Error: token input exceeds maximum size of $MAX_INPUT_SIZE bytes")
+}
+
+priv fn log_parsed_token(flags: Flags, input: str, parsed: ParsedToken, mut output: Output) needs { std.sys.Stdio } {
+    if (!flags.verbose) { return }
+    let trimmed = input.trim()
+    if (trimmed == parsed.raw) {
+        log_verbose(flags, "using token (${parsed.raw.len()} bytes)", mut output)
+    } else {
+        log_verbose(flags, "extracted JWT from input (${trimmed.len()} bytes -> ${parsed.raw.len()} bytes)", mut output)
+    }
+    let alg = match parsed.header.get_view("alg") {
+        .Some(v) => v.encode()
+        .None => "<missing>"
+    }
+    log_verbose(flags, "header alg=$alg", mut output)
+}
+
+priv fn log_verbose(flags: Flags, msg: str, mut output: Output) needs { std.sys.Stdio } {
+    if (flags.verbose) {
+        output.stderr_line("verbose: $msg")
+    }
+}
+
+priv fn print_usage_hint(mut output: Output) needs { std.sys.Stdio } {
+    output.stderr_text(
+        """
+        Error: no token provided
+
+        Usage: jwtdebug [options] <token>
+               jwtdebug [options] -           # read from stdin
+               command | jwtdebug [options]   # read from pipe
+
+        Run 'jwtdebug --help' for more information.
+        """
+    )
+}

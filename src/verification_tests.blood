@@ -1,0 +1,138 @@
+namespace jwtdebug
+
+priv const TV_RSA_PUB_PEM: str = "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAoe4XVYFIH/dVGWgSvS78\nqkHeZt2BjPOJhiG9mSQb7XFXy1s9w8rl/wXHCVCEXb3tLCXjFO/wgj/dP++MeZU/\nDaIXhAusgfw2C0m8XAbTBA3vRHMf5obtYKiPIayWNInsjRvn5Pdug06WO2k7b0GR\nPQniGOkjeaO9361/IxV5WJxmY61TpHMOPsksIW6eqSkZNvQSBiE1EGX6nSczZwrS\nTlnbfSyWIHlYoQcDBvZhoQromOclRNrF3pwtfERlSVd6zbHzuWsa37nN7YSRzZ53\n91mQ/EPAdhfClJshVbm7DyVsSvfyp1cJZZb7U0INf6VS+pzHT/yhpDPnEfaur7cA\nYwIDAQAB\n-----END PUBLIC KEY-----\n"
+priv const TV_RSA_CERT_PEM: str = "-----BEGIN CERTIFICATE-----\nMIIC6DCCAdCgAwIBAgIUUSIDR5EOE4ajK/oDq/Hlph3Bq3MwDQYJKoZIhvcNAQEL\nBQAwFDESMBAGA1UEAwwJR3JlZW5kYWxlMB4XDTI2MTIyMzAxMjAzMVoXDTI3MTIy\nMzAxMjAzMVowFDESMBAGA1UEAwwJR3JlZW5kYWxlMIIBIjANBgkqhkiG9w0BAQEF\nAAOCAQ8AMIIBCgKCAQEAoe4XVYFIH/dVGWgSvS78qkHeZt2BjPOJhiG9mSQb7XFX\ny1s9w8rl/wXHCVCEXb3tLCXjFO/wgj/dP++MeZU/DaIXhAusgfw2C0m8XAbTBA3v\nRHMf5obtYKiPIayWNInsjRvn5Pdug06WO2k7b0GRPQniGOkjeaO9361/IxV5WJxm\nY61TpHMOPsksIW6eqSkZNvQSBiE1EGX6nSczZwrSTlnbfSyWIHlYoQcDBvZhoQro\nmOclRNrF3pwtfERlSVd6zbHzuWsa37nN7YSRzZ5391mQ/EPAdhfClJshVbm7DyVs\nSvfyp1cJZZb7U0INf6VS+pzHT/yhpDPnEfaur7cAYwIDAQABozIwMDAdBgNVHQ4E\nFgQU0TeCTMLAYDGiuQT4vYbClAKpHNAwDwYDVR0TAQH/BAUwAwEB/zANBgkqhkiG\n9w0BAQsFAAOCAQEATK7fci8rw/MBXT8TygfYgimjRu6Vc4TEyizO1O56ma8o0YFd\n3GS/C3zZBM6s/DG7Sy9o2hOhF0HWfBGCv1GYQ9Bqxjy7q1aZithJ09pV2bYfPJmZ\nEYtkqdrlfUzz6uK0W3Q5z4BYMWHZJF0YxfKjRKY0jvfABfCaMFoc6EwXcTpCooam\nqJMh2XGuRuqcvyc4uYkjhliY83b2c6+sxKPgmV0GsrXfSf74Nax7INf8/X1OU4G3\nHO5/OmqiIo8fsK8aknSOiL3Pgp0zB2MNccNB8ShP6oPx9Q3PPvjk2Ql0vSsx6i7L\nKu4bsjCp7JAzPmSdWDvxEPGR4OFVvAwVAIIzMA==\n-----END CERTIFICATE-----\n"
+priv const TV_RSA_P1_PRIV_HEX: str = "308204a40201000282010100a1ee175581481ff755196812bd2efcaa41de66dd818cf3898621bd99241bed7157cb5b3dc3cae5ff05c70950845dbded2c25e314eff0823fdd3fef8c79953f0da217840bac81fc360b49bc5c06d3040def44731fe686ed60a88f21ac963489ec8d1be7e4f76e834e963b693b6f41913d09e218e92379a3bddfad7f231579589c6663ad53a4730e3ec92c216e9ea9291936f4120621351065fa9d2733670ad24e59db7d2c96207958a1070306f661a10ae898e72544dac5de9c2d7c446549577acdb1f3b96b1adfb9cded8491cd9e77f75990fc43c07617c2949b2155b9bb0f256c4af7f2a757096596fb53420d7fa552fa9cc74ffca1a433e711f6aeafb700630203010001028201000a067d205898380e6e90db9e296352d651acacceb2fa208bd7a7981ef69ada0905e7fbb6a7bc14a044e1cd4454659f60233717479111616705d233090deffd0ee185b631a8d50561ed31fbfcf09938eb89f041766ca5d6e5809a17fa20f490c379fb0bd0e3b6ce5f5bb2c2f1a0923d253bcae942e9e4da8be360d0f9c1971932c0751f50b51d695fce48349eb89f0aad8c00d3fc703a0fba0d3d6ba9f0c6c46f7be012f0ece861485ba51a35937fc1623c506919e71c11e1e4e6081a92b94930e33ab9eb7765e551b3aadd93b8cbae0c6fa9042d0029f5ee95e9e7dea4810a87514222811fb915f6e8ce9015c2c352d1fc586ad96d0d4b6aa9df73fc89b4d0ad02818100d1ceb799cddc5d2fbadabd5b9928c5537c37fb536537576eb41a86cb90eddb3e0c965e273e4eff1ab98c9a49e86ff4c3c1ce649803c2dd616eeaf42e7b1752c3cd9dc8db880227061da78884a09fa076f9b61f288b437ba123dc73bc330e3401436466e41fc53de37ba17f527f6fe0e96bc87ac47da811e74bbdb39f6c3a723f02818100c594e12b183abbf5cf1102b9f3506b8f0c4241b5f85f03d19456576259deadcbfbe86ae3e9cbd9a7af2b8d52398d4ca12429d95104c7367154418db1bbe4dc6b431ba2728bb8ae20aec140c117f5cc3b668bb94cc70a29444f1de630ed0023035d65a6a6593ef9382d1d03546b3286b8295196e8f16967e742d5742d9965a0dd028181008ce867b8bd60a5993bc652eca4e593f968f0f433634412cd7fda5cf374e7ba9a66bbca8a52b79d6f6674bedeaa641ea02696a64ace23dea8e4649a10698d1581f9a361d5c6f7a31be168b63054ec404a0795c0416b9eabf6626e59b0691dbde1a75054261c0c4d6f6d85de4c1ad899d64b143f179e48f59540f22c2402fd11e302818100bb4494f6678ca3c223749804ef1cf6152b25516acbf222886df437f6bbff56f2d3dc4213aaf0cf67239c3fe203326dc2fda7bc9611d54f40b2ff3ef18a892c716db5af8ea9e76d03051f9de466754e11aeec17c13195ebef169ddc23db3e19f182806a2798c71b27a77aac4143292c8f387a607280fdcac1629335fe523a04f10281801f6a79b5e957dfe1ac546a15e5dae0d54d7e244f7f3ba31b93759a50c3e9b3e384b95e8d8faa1c34c66aabc59ea1ad57e5a90f4c6f59ea87576d0699cf7eda33dee2e53b9c667d1fe0ebed5efc0249318436881de4ea9b2799aa9c30a3d2527469f8731dbd86500069b00aa1bb9d38b0306bd1a446cc00791c8783a2a217d547"
+priv const TV_RS256_SIG: str = "1609a6b1d8e5fa4f1aa71a1b8ecb27ea3b3d2c00cd1eb66b2749a39e7a7a1cc04712d7e3bc097d839b2918b6afa7343473d162cb51204b1078842ceb6ab96da2e8ece1a7cdcbc07f01ae0b7d6445118da819e266618fbbaf818f5e1737747e4ffbc1b3958bccd0934fb20f1030fd261989f375abd3771fb0f2faee5be76f3c2a4ae821a5411b0ab6d6ad7ff12714c3e0458fd5a454f7807a2c265031070a1eb6258c34740bff25499097cbf648c418b41726bad9d29417e4c1ce5d9515876117141a1cbe931dc23b63e7c64badf952604ca19d5cd7496f4307f91cc31be043e66591ff55f5d968cd0b91b6ffb5f4cfec89f87814b8d6bc56cd10f3f19b763aec"
+priv const TV_RS384_SIG: str = "8be7da1040ed8bb6867bb316432921970f6f21114d4f44c42b39bda155615f78e35012c8bee5ead86db7a66e7d8fe01c2119cbae334b11b6a2bf93a273863136b9d84a99d05d7fefdce16f1b36f2e466f7aee99afaa516c0bc0af9b399de1828d826548806be726cd4bfb5465870c2088874dca2a8523c60270908f432b9fc8d2a5a0a05663d5c965c3a0be5237fdf970909197d4059778d2412b4e3bd18d8612052f42be03c29948f2a2af8c712ba2fdd6a09c160c1bf27188ea3be3daff5dc2401411a685e665b4066f225d617de195c330da7672e31e1b034437cc8a24e7db6531d1887c2daebaf0ba3b181e3cb932a93e105ab4c3f301967c1f123a3e23f"
+priv const TV_RS512_SIG: str = "843b8857d621d1c5936f94672483a2a27f8ffa6689b3cff5521f92905edf14f6166be416468c00ac613cd5a4785be6ed2d371ff9c15f07174c0c0fba2e4790e268473079bbbca42c38d158d63b95f5829a52868baa6ad1df2858090a74299d70274964942577e44c7acc37e676c0b21e164ff7a92dd40181069572f69cb42677aa8eb120f46367ee2b7921fe7dab8e3ba019d06bbe642821b46b4b3ed1aecf0b603f9bb6ce7f35bfa6ed32b36df584c1b3b0339116a4c81a756cad0fd6cb3e75597b20374b5c4e98bf30c53b50093ab1cc91ddf2351ca9b702f983b561452c334fe17ae4cd5f0455cd8cb1811cd479dea4fc5028b2bfbec8b0ac5fee84f8783a"
+priv const TV_PS256_SIG: str = "0647ba78681c49de76f2777d9357d22da4d22437f49bca1f89d0469097ef369038154f8f37d1a217a799a1bc84d786a206a66f976a94ca7fd3ac9e93ba3c55ba1378935673cee20503cbdcf5a948e1e9f91a7977b0752f67329e63b94ba0d8e9796d29a1f6153ade1f04dadddd5d0b6c64573137346fddc609bcc487e49666123b8b85c3f52b0793b5cb2849ce3c709b5fbc32dc4a417c58b827f7bed8cdbf208bd5e05168b32bdbabefaf8d8d5b2d2bc218421a924fbfbb0d63bafbff24a3cc5dd470a7cc21e557d08f0878ebfdc30144a2066880e98f824228d010711881123fceb9e9c5d9c05b06a908ee343f796d3550801672a8e54503f52b29d745648b"
+priv const TV_PS384_SIG: str = "0b2fb80e304e3be6ce6d59120f8b0a77d9fc395fb33227882592a2b4c676748d83002c38beafc4c6205f8ebcbe79d0d4fa7b0c2e8712e9d36033e33b26bde3bcfce7c8ee9e6e584a6852301a7e9dabf99db79cd0271998cdce486063506140533709ce100e6b389627636c5ebcd9d5529687dbbb718f0a0071a9890cd5a504cdefdd79eed3287f1469ee8ace8f0c47488f8334f8ffb156552ba4cb2f6763a772fb93a83b9834068304f54fdc28d62233f432f261a8df2e9dae266e732e629e83f2497366e652f9f71af1655bdd2fd5ba0b75c49364f8e977fd04d29d7498de52be97726c12c6fc3bcd481a751a3911333fd2bdaaec4d2dcdf098d83b035dafab"
+priv const TV_PS512_SIG: str = "468d7d7f20052af70404811f3467a9856abb66df5fc14f56c6fb4ccaa6e15b488188f91696e4e22ce18ea95b74fcf73bc59795ba1a879d431d2220d8a450c2328faa3771c6baa5a2221f3afc18a5a4d3c6fdb1c13a620a56fb0da5ae3bf8dd9a91a0ce387ae0ea4170ee217c889034c1cde88972e8b427d90f871dea932b20f8d8e6599b4da730d1fcb97c9d0d0d9ab30cab682c2b7a11f20cc6b311542786ebc8dad59726b1d07bfa9d75c3f73ebfe9e3c19f33d69d10fa426e830744b749096d9a6ced67938db7788fbd5e19efba37b92e15ba72dd01a8d89ab2fb3a3efde83259064f9b833e848d43ed262929b2dafa4f798c9d78b2a1e6bd2633a3533b50"
+priv const TV_ES256_PUB_PEM: str = "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEjOHzr0FdwuZvC7gHd3g7cWKaL8Xy\n0cGQRuU0UT4JG7ss7Oiy8Ov/VBqzAJ5DjwjtmeS5M0XhjOcAJJ89r9sBlw==\n-----END PUBLIC KEY-----\n"
+priv const TV_ES256_SIG: str = "208e291ceaf6a669a3dd523fe5f30730f5a4eb4204fcc9608ebfe093225384ed6ba40cbfd957559bd993aae0888a5890365c31f9a892b0641d7354bf0e525529"
+priv const TV_ES384_PUB_PEM: str = "-----BEGIN PUBLIC KEY-----\nMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEV2U0lJLbxFziOYBaoPrfoANCNkM6qq2X\n28sWFXqhG7JsUX2gaKM4RO9kf8Bib9tdZPUmE1x3TDwx8AAzw+penUhyMbdmaSoy\nbVzmWP8ym32aMwjgYpYNoZ/77Lpj3Onv\n-----END PUBLIC KEY-----\n"
+priv const TV_ES384_SIG: str = "ce6189294963be9989970679fef4f8c4d6e004e3fd2ec3c858ad26817a499076990d17370bf547c28580b18491ad1f0ffb9ff23daa56d7823e26dddb52cc0ec53d9df0559179a17cde1a460cf5e9bd0cb6bc83bde046561eddb04c2b264f76c6"
+priv const TV_ES512_PUB_PEM: str = "-----BEGIN PUBLIC KEY-----\nMIGbMBAGByqGSM49AgEGBSuBBAAjA4GGAAQAOGori6b/0wA4V7XNXoF/xzJGA/d/\nUoJ6SYbkuVOQ1cAJmESKXIvIEPOkN11fqZesg9JKPyykb3u/7H1SNj1LqZEAuEpe\nYP1DWkN4IX51o5XRewF+SaEc+Z9rk7d5dutOjZVnsw85ucOgEuuw7cX2EwpujE72\n7VZIcEdqbM5Sg/HPl5c=\n-----END PUBLIC KEY-----\n"
+priv const TV_ES512_SIG: str = "01cedd8abf968e5aff5a6f63df9bc2fb47f4b69d402927820e7fb9285cb78f68c1b9e41d3d72fbaa5f40a5b65cb6dda2e68c56d02ac9c77cb3684e5a5f5694c5482901e40a3dd6f0bced42d761e41d74c1db3aa8fbed28ff62772fed64593a0e2d67d914488771dedde6ba78c14d07eb8c2c19d173eb070d7b936fccaa9f0e7bc5432c34"
+priv const TV_ED_PUB_PEM: str = "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAYpiZXa3naB2qwImunn83EDxjp3TNGLI0MbngQfJejzw=\n-----END PUBLIC KEY-----\n"
+priv const TV_ED_SIG: str = "611ed94f81f82ab7614f9e44478e243a8bd696e00043d01e0e72f1cc98590e535b20d1736f42f26c3ca43f005c18f05484656d493dcefc41b7af80a154788b08"
+
+priv fn make_hmac_token(secret: [u8], header_json: str, claims_json: str) -> ParsedToken fails { ParseError } {
+    let hb = std.bytes.of_str(header_json)
+    let cb = std.bytes.of_str(claims_json)
+    let h = std.enc.base64_str(hb.view_of(), .UrlNoPad)
+    let c = std.enc.base64_str(cb.view_of(), .UrlNoPad)
+    let si = "$h.$c"
+    let sib = std.bytes.of_str(si)
+    let mac = std.crypto.hmac_sha256(secret, sib.view_of())
+    let sig = std.enc.base64_str(mac, .UrlNoPad)
+    parse_token("$si.$sig")?
+}
+
+test "verifies hmac and time claims" {
+    let secret = std.bytes.of_str("test-secret-key-at-least-32-bytes-long!")
+    let tok = make_hmac_token(secret.view_of(), "{\"alg\":\"HS256\"}", "{\"sub\":\"Annie Edison\",\"exp\":1700000100}")?
+    let key = prepare_key(.HS256, secret.view_of())?
+    let v = Verifier { algorithm: .HS256, key, ignore_expiration: false }
+    v.verify(tok, UnixTime.new(i128_from_i64(1_700_000_000), 0))?
+    let exp_err = try {
+        v.verify(tok, UnixTime.new(i128_from_i64(1_700_001_000), 0))?
+        ""
+    } catch { e => e.format() }
+    assert exp_err == "token is expired"
+}
+
+test "rejects unsupported protected headers before claims are trusted" {
+    let h1 = std.json.Value.parse("{\"alg\":\"HS256\",\"b64\":false}")?
+    let e1 = try { validate_protected_header(h1)?; "" } catch { e => e.format() }
+    assert e1 == "unsupported b64 header: false is not valid for JWTs"
+
+    let h2 = std.json.Value.parse("{\"alg\":\"HS256\",\"b64\":\"false\"}")?
+    let e2 = try { validate_protected_header(h2)?; "" } catch { e => e.format() }
+    assert e2 == "invalid b64 header: expected a boolean"
+
+    let h3 = std.json.Value.parse("{\"alg\":\"HS256\",\"crit\":[\"example\"]}")?
+    let e3 = try { validate_protected_header(h3)?; "" } catch { e => e.format() }
+    assert e3 == "unsupported critical header parameters"
+}
+
+test "rejects pkcs1 rsa private keys as hmac secrets" {
+    let der = std.enc.hex_decode_vec(TV_RSA_P1_PRIV_HEX)?
+    let err = try {
+        let _k = prepare_key(.HS256, der.view_of())?
+        ""
+    } catch { e => e.format() }
+    assert err == "HMAC key file contains an asymmetric key"
+}
+
+test "rejects out of range and subsecond time claims" {
+    let now = UnixTime.new(i128_from_i64(1_700_000_000), 500_000_000)
+    let c1 = std.json.Value.parse("{\"exp\":1699999940}")?
+    let e1 = try { validate_time_claims(c1, now, false)?; "" } catch { e => e.format() }
+    assert e1 == "token is expired"
+
+    let c2 = std.json.Value.parse("{\"exp\":1699999939.6}")?
+    let e2 = try { validate_time_claims(c2, now, false)?; "" } catch { e => e.format() }
+    assert e2 == "token is expired"
+
+    let c3 = std.json.Value.parse("{\"nbf\":1700000060.6}")?
+    let e3 = try { validate_time_claims(c3, now, false)?; "" } catch { e => e.format() }
+    assert e3 == "token is not valid yet"
+}
+
+test "all supported algorithms verify" {
+    let msg = std.bytes.of_str("eyJhbGciOiJ0ZXN0In0.eyJzdWIiOiJ0ZXN0In0")
+
+    // HMAC
+    let k256 = std.bytes.of_str("a secure HS256 key with 32 bytes!")
+    let s256 = std.crypto.hmac_sha256(k256.view_of(), msg.view_of())
+    let v256 = Verifier { algorithm: .HS256, key: prepare_key(.HS256, k256.view_of())?, ignore_expiration: false }
+    verify_signature_bytes(v256, msg.view_of(), s256)?
+
+    let k384 = std.bytes.of_str("a secure HS384 key with at least forty-eight bytes!!")
+    let s384 = std.crypto.hmac_sha384(k384.view_of(), msg.view_of())
+    let v384 = Verifier { algorithm: .HS384, key: prepare_key(.HS384, k384.view_of())?, ignore_expiration: false }
+    verify_signature_bytes(v384, msg.view_of(), s384)?
+
+    let k512 = std.bytes.of_str("a secure HS512 key with at least sixty-four bytes for this test!!!")
+    let s512 = std.crypto.hmac_sha512(k512.view_of(), msg.view_of())
+    let v512 = Verifier { algorithm: .HS512, key: prepare_key(.HS512, k512.view_of())?, ignore_expiration: false }
+    verify_signature_bytes(v512, msg.view_of(), s512)?
+
+    // RSA PKCS#1 v1.5 and PSS (plus X.509 cert extraction)
+    let rsa_pem = std.bytes.of_str(TV_RSA_PUB_PEM)
+    let cert_pem = std.bytes.of_str(TV_RSA_CERT_PEM)
+    let rs256_sig = std.enc.hex_decode_vec(TV_RS256_SIG)?
+    let rs384_sig = std.enc.hex_decode_vec(TV_RS384_SIG)?
+    let rs512_sig = std.enc.hex_decode_vec(TV_RS512_SIG)?
+    let ps256_sig = std.enc.hex_decode_vec(TV_PS256_SIG)?
+    let ps384_sig = std.enc.hex_decode_vec(TV_PS384_SIG)?
+    let ps512_sig = std.enc.hex_decode_vec(TV_PS512_SIG)?
+
+    verify_signature_bytes(Verifier { algorithm: .RS256, key: prepare_key(.RS256, rsa_pem.view_of())?, ignore_expiration: false }, msg.view_of(), rs256_sig.view_of())?
+    verify_signature_bytes(Verifier { algorithm: .RS256, key: prepare_key(.RS256, cert_pem.view_of())?, ignore_expiration: false }, msg.view_of(), rs256_sig.view_of())?
+    verify_signature_bytes(Verifier { algorithm: .RS384, key: prepare_key(.RS384, rsa_pem.view_of())?, ignore_expiration: false }, msg.view_of(), rs384_sig.view_of())?
+    verify_signature_bytes(Verifier { algorithm: .RS512, key: prepare_key(.RS512, rsa_pem.view_of())?, ignore_expiration: false }, msg.view_of(), rs512_sig.view_of())?
+    verify_signature_bytes(Verifier { algorithm: .PS256, key: prepare_key(.PS256, rsa_pem.view_of())?, ignore_expiration: false }, msg.view_of(), ps256_sig.view_of())?
+    verify_signature_bytes(Verifier { algorithm: .PS384, key: prepare_key(.PS384, rsa_pem.view_of())?, ignore_expiration: false }, msg.view_of(), ps384_sig.view_of())?
+    verify_signature_bytes(Verifier { algorithm: .PS512, key: prepare_key(.PS512, rsa_pem.view_of())?, ignore_expiration: false }, msg.view_of(), ps512_sig.view_of())?
+
+    // ECDSA P-256, P-384, P-521
+    let es256_pem = std.bytes.of_str(TV_ES256_PUB_PEM)
+    let es256_sig = std.enc.hex_decode_vec(TV_ES256_SIG)?
+    verify_signature_bytes(Verifier { algorithm: .ES256, key: prepare_key(.ES256, es256_pem.view_of())?, ignore_expiration: false }, msg.view_of(), es256_sig.view_of())?
+
+    let es384_pem = std.bytes.of_str(TV_ES384_PUB_PEM)
+    let es384_sig = std.enc.hex_decode_vec(TV_ES384_SIG)?
+    verify_signature_bytes(Verifier { algorithm: .ES384, key: prepare_key(.ES384, es384_pem.view_of())?, ignore_expiration: false }, msg.view_of(), es384_sig.view_of())?
+
+    let es512_pem = std.bytes.of_str(TV_ES512_PUB_PEM)
+    let es512_sig = std.enc.hex_decode_vec(TV_ES512_SIG)?
+    verify_signature_bytes(Verifier { algorithm: .ES512, key: prepare_key(.ES512, es512_pem.view_of())?, ignore_expiration: false }, msg.view_of(), es512_sig.view_of())?
+
+    // Ed25519
+    let ed_pem = std.bytes.of_str(TV_ED_PUB_PEM)
+    let ed_sig = std.enc.hex_decode_vec(TV_ED_SIG)?
+    verify_signature_bytes(Verifier { algorithm: .EdDsa, key: prepare_key(.EdDsa, ed_pem.view_of())?, ignore_expiration: false }, msg.view_of(), ed_sig.view_of())?
+}

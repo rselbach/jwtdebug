@@ -1,0 +1,332 @@
+namespace jwtdebug
+
+/// Signed 128-bit integer represented as sign + magnitude with canonical zero (`neg: false, hi: 0, lo: 0`).
+@derive(Copy, Eq)
+pub struct I128 {
+    pub neg: bool
+    pub hi: u64
+    pub lo: u64
+}
+
+pub fn i128_zero() -> I128 {
+    I128 { neg: false, hi: 0, lo: 0 }
+}
+
+priv fn i128_from_u64(v: u64) -> I128 {
+    I128 { neg: false, hi: 0, lo: v }
+}
+
+pub fn i128_from_i64(v: i64) -> I128 {
+    if (v >= 0) {
+        I128 { neg: false, hi: 0, lo: v.to_u64() }
+    } else if (v == std.i64.MIN) {
+        I128 { neg: true, hi: 0, lo: 0x8000_0000_0000_0000 }
+    } else {
+        I128 { neg: true, hi: 0, lo: (0 - v).to_u64() }
+    }
+}
+
+priv fn u128_cmp_mag(a: I128, b: I128) -> Ordering {
+    if (a.hi < b.hi) { return .Less }
+    if (a.hi > b.hi) { return .Greater }
+    if (a.lo < b.lo) { return .Less }
+    if (a.lo > b.lo) { return .Greater }
+    .Equal
+}
+
+@overflow(wrap)
+priv fn u128_add_mag(a_hi: u64, a_lo: u64, b_hi: u64, b_lo: u64) -> (u64, u64) {
+    let lo = a_lo + b_lo
+    let carry: u64 = if (lo < a_lo) { 1 } else { 0 }
+    let hi = a_hi + b_hi + carry
+    (hi, lo)
+}
+
+@overflow(wrap)
+priv fn u128_sub_mag(a_hi: u64, a_lo: u64, b_hi: u64, b_lo: u64) -> (u64, u64) {
+    let lo = a_lo - b_lo
+    let borrow: u64 = if (a_lo < b_lo) { 1 } else { 0 }
+    let hi = a_hi - b_hi - borrow
+    (hi, lo)
+}
+
+pub fn I128.cmp(a: I128, b: I128) -> Ordering {
+    if (a.neg != b.neg) {
+        if (a.neg) { .Less } else { .Greater }
+    } else if (a.neg) {
+        u128_cmp_mag(b, a)
+    } else {
+        u128_cmp_mag(a, b)
+    }
+}
+
+pub fn I128.is_less(a: I128, b: I128) -> bool { a.cmp(b) is .Less }
+pub fn I128.is_greater(a: I128, b: I128) -> bool { a.cmp(b) is .Greater }
+
+pub fn I128.negate(a: I128) -> I128 {
+    if (a.hi == 0 && a.lo == 0) {
+        i128_zero()
+    } else {
+        I128 { neg: !a.neg, hi: a.hi, lo: a.lo }
+    }
+}
+
+pub fn I128.add(a: I128, b: I128) -> I128 {
+    if (a.neg == b.neg) {
+        let (hi, lo) = u128_add_mag(a.hi, a.lo, b.hi, b.lo)
+        if (hi == 0 && lo == 0) {
+            i128_zero()
+        } else {
+            I128 { neg: a.neg, hi, lo }
+        }
+    } else {
+        match u128_cmp_mag(a, b) {
+            .Equal => i128_zero()
+            .Greater => {
+                let (hi, lo) = u128_sub_mag(a.hi, a.lo, b.hi, b.lo)
+                I128 { neg: a.neg, hi, lo }
+            }
+            .Less => {
+                let (hi, lo) = u128_sub_mag(b.hi, b.lo, a.hi, a.lo)
+                I128 { neg: b.neg, hi, lo }
+            }
+        }
+    }
+}
+
+pub fn I128.sub_nonneg(a: I128, b: I128) -> I128 {
+    if (!a.is_greater(b)) {
+        i128_zero()
+    } else {
+        a.add(b.negate())
+    }
+}
+
+pub fn I128.add_i64(a: I128, delta: i64) -> I128 {
+    a.add(i128_from_i64(delta))
+}
+
+pub fn I128.to_i64(a: I128) -> Option<i64> {
+    if (a.hi != 0) { return .None }
+    if (!a.neg) {
+        if (a.lo <= std.i64.MAX.to_u64()) {
+            .Some(a.lo.to_i64())
+        } else {
+            .None
+        }
+    } else if (a.lo == 0x8000_0000_0000_0000) {
+        .Some(std.i64.MIN)
+    } else if (a.lo < 0x8000_0000_0000_0000) {
+        .Some(0 - a.lo.to_i64())
+    } else {
+        .None
+    }
+}
+
+pub fn I128.to_f64(a: I128) -> f64 {
+    let mag = a.hi.to_f64() * 18446744073709551616.0 + a.lo.to_f64()
+    if (a.neg) { 0.0 - mag } else { mag }
+}
+
+priv fn u128_div_rem_10(hi: u64, lo: u64) -> (u64, u64, u64) {
+    let q_hi = hi / 10
+    let r_hi = hi % 10
+    let w = std.u64.Wide { hi: r_hi, lo }
+    let res: Option<(u64, u64)> = try std.u64.div_rem_wide(w, 10)
+    let (q_lo, r_lo) = res ?? (0, 0)
+    (q_hi, q_lo, r_lo)
+}
+
+pub fn I128.to_str(a: I128) -> str {
+    if (a.hi == 0 && a.lo == 0) { return "0" }
+    let digits: Vec<u8> = []
+    let hi = a.hi
+    let lo = a.lo
+    while (hi != 0 || lo != 0) {
+        let (nhi, nlo, rem) = u128_div_rem_10(hi, lo)
+        digits.push('0' + rem.to_u8())
+        hi = nhi
+        lo = nlo
+    }
+    let out = std.bytes.Bytes.with_capacity(digits.len() + 1)
+    if (a.neg) { out.push_byte('-') }
+    let i = digits.len()
+    while (i > 0) {
+        i -= 1
+        out.push_byte(digits[i])
+    }
+    out.to_str() ?? "0"
+}
+
+pub fn i128_parse_in_date_range(s: str) -> Option<I128> {
+    if (s.is_empty()) { return .None }
+    let idx: u64 = 0
+    let neg = false
+    if (s.byte(0) == '-') {
+        neg = true
+        idx = 1
+    } else if (s.byte(0) == '+') {
+        idx = 1
+    }
+    if (idx >= s.len()) { return .None }
+    let hi: u64 = 0
+    let lo: u64 = 0
+    let max_mag: u64 = if (neg) { 0x8000_0000_0000_0000 } else { std.u64.MAX }
+    while (idx < s.len()) {
+        let b = s.byte(idx)
+        if (b < '0' || b > '9') { return .None }
+        let d = (b - '0').to_u64()
+        if (hi != 0) { return .None }
+        if (lo > (max_mag - d) / 10) { return .None }
+        lo = lo * 10 + d
+        idx += 1
+    }
+    if (hi == 0 && lo == 0) {
+        .Some(i128_zero())
+    } else {
+        .Some(I128 { neg, hi, lo })
+    }
+}
+
+priv fn round_half_away_from_zero(x: f64) -> I128 {
+    let neg = x < 0.0
+    let mag = if (neg) { 0.0 - x } else { x }
+    let whole_f = mag
+    // Add 0.5 and truncate via u64 (valid across [i64::MIN, u64::MAX]).
+    let rounded_f = whole_f + 0.5
+    let max_u64_f = 18446744073709551616.0
+    if (rounded_f >= max_u64_f) {
+        let val = I128 { neg, hi: 1, lo: 0 }
+        return val
+    }
+    let lo = rounded_f.to_u64()
+    if (lo == 0) {
+        i128_zero()
+    } else {
+        I128 { neg, hi: 0, lo }
+    }
+}
+
+@derive(Copy)
+pub enum NumericDate {
+    Integer(I128)
+    Fractional(f64)
+}
+
+@derive(Copy, Eq)
+pub struct UnixTime {
+    pub seconds: I128
+    pub nanoseconds: u32
+}
+
+pub fn UnixTime.new(seconds: I128, nanoseconds: u32) -> UnixTime {
+    UnixTime { seconds, nanoseconds }
+}
+
+priv fn floor_div_mod_i64(a: i64, b: i64) -> (i64, i64) {
+    let q = a / b
+    let r = a % b
+    if (r < 0) {
+        (q - 1, r + b)
+    } else {
+        (q, r)
+    }
+}
+
+pub fn UnixTime.now() -> UnixTime needs { std.sys.Clock } {
+    let ns = std.time.wall_ns()
+    let (sec, rem) = floor_div_mod_i64(ns, 1_000_000_000)
+    UnixTime.new(i128_from_i64(sec), rem.to_u32())
+}
+
+pub fn UnixTime.add_seconds(t: UnixTime, seconds: i64) -> UnixTime {
+    UnixTime { seconds: t.seconds.add_i64(seconds), nanoseconds: t.nanoseconds }
+}
+
+pub fn UnixTime.whole_seconds(t: UnixTime) -> I128 {
+    t.seconds
+}
+
+priv fn unix_time_as_f64(t: UnixTime) -> f64 {
+    t.seconds.to_f64() + t.nanoseconds.to_f64() / 1_000_000_000.0
+}
+
+pub fn NumericDate.is_before(d: NumericDate, ts: UnixTime) -> bool {
+    match d {
+        .Integer(v) => v.is_less(ts.seconds) || (v == ts.seconds && ts.nanoseconds != 0)
+        .Fractional(v) => v < unix_time_as_f64(ts)
+    }
+}
+
+pub fn NumericDate.is_after(d: NumericDate, ts: UnixTime) -> bool {
+    match d {
+        .Integer(v) => v.is_greater(ts.seconds)
+        .Fractional(v) => v > unix_time_as_f64(ts)
+    }
+}
+
+pub fn NumericDate.rounded_seconds(d: NumericDate) -> I128 {
+    match d {
+        .Integer(v) => v
+        .Fractional(v) => round_half_away_from_zero(v)
+    }
+}
+
+pub enum TimeClaim {
+    Absent
+    Invalid(str)
+    Valid(NumericDate)
+}
+
+pub fn classify_time_claim(claims: view std.json.Value, name: str) -> TimeClaim {
+    match claims.get_view(name) {
+        .None => .Absent
+        .Some(raw) => {
+            match parse_numeric_date(raw) {
+                .Some(d) => .Valid(d)
+                .None => .Invalid(raw.encode())
+            }
+        }
+    }
+}
+
+pub fn parse_numeric_date(value: view std.json.Value) -> Option<NumericDate> {
+    match value {
+        .Number { value: num } => parse_json_number(num.text)
+        .Str { value: text } => {
+            match (try std.time.parse_rfc3339(text)).ok() {
+                .Some(ts) => {
+                    let (sec, _rem) = floor_div_mod_i64(ts.ns, 1_000_000_000)
+                    return .Some(.Integer(i128_from_i64(sec)))
+                }
+                .None => {}
+            }
+            match (try std.num.parse_i64(text)).ok() {
+                .Some(sec) => { return .Some(.Integer(i128_from_i64(sec))) }
+                .None => {}
+            }
+            parse_fraction(text)
+        }
+        _ => .None
+    }
+}
+
+priv fn parse_json_number(text: str) -> Option<NumericDate> {
+    if (!text.contains(".") && !text.contains("e") && !text.contains("E")) {
+        match i128_parse_in_date_range(text) {
+            .Some(v) => .Some(.Integer(v))
+            .None => .None
+        }
+    } else {
+        parse_fraction(text)
+    }
+}
+
+priv fn parse_fraction(text: str) -> Option<NumericDate> {
+    let ts = (try std.num.parse_f64(text)).ok()?
+    if (std.f64.is_finite(ts) && ts >= -9223372036854775808.0 && ts < 18446744073709551616.0) {
+        .Some(.Fractional(ts))
+    } else {
+        .None
+    }
+}

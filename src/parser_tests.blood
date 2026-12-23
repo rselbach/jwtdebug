@@ -1,0 +1,69 @@
+namespace jwtdebug
+
+priv fn b64_seg(s: str) -> str {
+    let bytes = std.bytes.of_str(s)
+    std.enc.base64_str(bytes.view_of(), .UrlNoPad)
+}
+
+priv fn make_test_token() -> str {
+    "${b64_seg("{\"alg\":\"none\"}")}.${b64_seg("{\"sub\":\"Troy Barnes\"}")}."
+}
+
+test "parses objects and preserves large numbers" {
+    let tok = "${b64_seg("{\"alg\":\"none\"}")}.${b64_seg("{\"id\":9007199254740993}")}."
+    let parsed = parse_token(tok)?
+    let pretty = pretty_json(parsed.claims_raw)?
+    assert pretty.contains("9007199254740993")
+}
+
+test "extracts from common wrappers but not words" {
+    let tok = make_test_token()
+    let inputs: Vec<str> = [
+        "Bearer $tok",
+        "session=$tok; HttpOnly",
+        "{\"access_token\":\"$tok\"}"
+    ]
+    for input in inputs {
+        let parsed = resolve_token(input, false)?
+        assert parsed.raw == tok
+    }
+    let word_res = try resolve_token("prefix${tok}suffix", false)
+    assert word_res.is_err()
+    let strict_res = try resolve_token("Bearer $tok", true)
+    assert strict_res.is_err()
+}
+
+test "rejects non-objects invalid utf8 and noncanonical base64" {
+    let arr = "${b64_seg("[]")}.${b64_seg("{}")}."
+    let arr_err = try {
+        let _p = parse_token(arr)?
+        ""
+    } catch {
+        e => e.format()
+    }
+    assert arr_err == "token header is not a JSON object"
+
+    let bad_utf8_bytes: Vec<u8> = ['{', '"', 0xff, '"', '}']
+    let bad_seg = std.enc.base64_str(bad_utf8_bytes.view_of(), .UrlNoPad)
+    let bad_tok = "$bad_seg.e30."
+    let utf8_err = try {
+        let _p = parse_token(bad_tok)?
+        ""
+    } catch {
+        e => e.format()
+    }
+    assert utf8_err.contains("JSON segment is not valid UTF-8")
+
+    let noncanon = try decode_base64_url("Zh")
+    assert noncanon.is_err()
+}
+
+test "unicode snippets do not panic" {
+    let err = try {
+        let _p = parse_token("这是没有JWT的中文文本测试一下看看会不会崩溃啊啊啊")?
+        ""
+    } catch {
+        e => e.format()
+    }
+    assert err.ends_with("...)")
+}

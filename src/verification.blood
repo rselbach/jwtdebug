@@ -1,0 +1,452 @@
+namespace jwtdebug
+
+priv const TIME_LEEWAY_SECONDS: i64 = 60
+
+pub enum VerificationError {
+    MissingKeyFile
+    MissingAlgorithm
+    OpenKeyFile(str)
+    KeyFileNotRegular
+    KeyFileTooLarge
+    ReadKeyFile(str)
+    HmacKeyIsAsymmetric
+    UnexpectedAlgorithm(str)
+    PublicKey { algorithm: str, message: str }
+    AlgorithmMismatch { expected: str, actual: str }
+    MissingTokenAlgorithm
+    InvalidB64Header
+    UnsupportedB64Header
+    UnsupportedCriticalHeaders
+    DecodeSignature(str)
+    Es512Signature(u64)
+    InvalidSignature
+    InvalidSignatureTrailingNewline
+    Expired
+    NotValidYet
+    InvalidTimeClaim { claim: str, value: str }
+}
+
+pub fn VerificationError.format(e: VerificationError) -> str {
+    match e {
+        .MissingKeyFile => "key file not provided (--key-file / -k required)"
+        .MissingAlgorithm => "expected signing algorithm not provided (--algorithm required)"
+        .OpenKeyFile(msg) => "failed to open key file: $msg"
+        .KeyFileNotRegular => "key file must be a regular file"
+        .KeyFileTooLarge => "key file too large (max $MAX_KEY_FILE_SIZE bytes)"
+        .ReadKeyFile(msg) => "failed to read key file: $msg"
+        .HmacKeyIsAsymmetric => "HMAC key file contains an asymmetric key"
+        .UnexpectedAlgorithm(name) => "unexpected signing method: $name"
+        .PublicKey { algorithm, message } => "failed to parse $algorithm public key: $message"
+        .AlgorithmMismatch { expected, actual } => "token signing algorithm $actual does not match expected algorithm $expected"
+        .MissingTokenAlgorithm => "unexpected signing method: <missing>"
+        .InvalidB64Header => "invalid b64 header: expected a boolean"
+        .UnsupportedB64Header => "unsupported b64 header: false is not valid for JWTs"
+        .UnsupportedCriticalHeaders => "unsupported critical header parameters"
+        .DecodeSignature(msg) => "failed to decode token signature: $msg"
+        .Es512Signature(len) => "failed to parse ES512 signature: invalid signature length $len"
+        .InvalidSignature => "signature is invalid"
+        .InvalidSignatureTrailingNewline => "signature is invalid (key file ends with a newline; if that is not part of the secret, write it with `printf %s` or `echo -n`)"
+        .Expired => "token is expired"
+        .NotValidYet => "token is not valid yet"
+        .InvalidTimeClaim { claim, value } => "invalid $claim claim: $value"
+    }
+}
+
+@derive(Copy, Eq)
+pub struct WeakHmacKeyWarning {
+    pub actual: u64
+    pub minimum: u64
+}
+
+@derive(Copy, Eq)
+pub enum Algorithm {
+    HS256
+    HS384
+    HS512
+    RS256
+    RS384
+    RS512
+    PS256
+    PS384
+    PS512
+    ES256
+    ES384
+    ES512
+    EdDsa
+}
+
+pub fn Algorithm.parse(name: str) -> Algorithm fails { VerificationError } {
+    if (name == "HS256") { .HS256 }
+    else if (name == "HS384") { .HS384 }
+    else if (name == "HS512") { .HS512 }
+    else if (name == "RS256") { .RS256 }
+    else if (name == "RS384") { .RS384 }
+    else if (name == "RS512") { .RS512 }
+    else if (name == "PS256") { .PS256 }
+    else if (name == "PS384") { .PS384 }
+    else if (name == "PS512") { .PS512 }
+    else if (name == "ES256") { .ES256 }
+    else if (name == "ES384") { .ES384 }
+    else if (name == "ES512") { .ES512 }
+    else if (name == "EdDSA") { .EdDsa }
+    else { fail VerificationError.UnexpectedAlgorithm(escape_for_terminal(name)) }
+}
+
+pub fn Algorithm.name(a: Algorithm) -> str {
+    match a {
+        .HS256 => "HS256"
+        .HS384 => "HS384"
+        .HS512 => "HS512"
+        .RS256 => "RS256"
+        .RS384 => "RS384"
+        .RS512 => "RS512"
+        .PS256 => "PS256"
+        .PS384 => "PS384"
+        .PS512 => "PS512"
+        .ES256 => "ES256"
+        .ES384 => "ES384"
+        .ES512 => "ES512"
+        .EdDsa => "EdDSA"
+    }
+}
+
+pub fn Algorithm.minimum_hmac_key_size(a: Algorithm) -> Option<u64> {
+    match a {
+        .HS256 => .Some(32)
+        .HS384 => .Some(48)
+        .HS512 => .Some(64)
+        _ => .None
+    }
+}
+
+pub enum VerificationKey {
+    Hmac(Vec<u8>)
+    Rsa { n: Vec<u8>, e: Vec<u8> }
+    P256(Vec<u8>)
+    P384(Vec<u8>)
+    P521(Vec<u8>)
+    Ed25519([u8; 32])
+}
+
+pub struct Verifier {
+    pub algorithm: Algorithm
+    pub key: VerificationKey
+    pub ignore_expiration: bool
+}
+
+pub fn Verifier.new(
+    key_file: Option<str>,
+    expected_algorithm: Option<str>,
+    ignore_expiration: bool
+) -> Verifier needs { std.sys.Fs } fails { VerificationError } {
+    let kf = match key_file {
+        .Some(s) if !s.is_empty() => s
+        _ => fail VerificationError.MissingKeyFile
+    }
+    let alg_name = match expected_algorithm {
+        .Some(s) if !s.is_empty() => s
+        _ => fail VerificationError.MissingAlgorithm
+    }
+    let algorithm = Algorithm.parse(alg_name)?
+    let key_data = read_key_file(kf)?
+    let key = prepare_key(algorithm, key_data.view_of())?
+    Verifier { algorithm, key, ignore_expiration }
+}
+
+pub fn Verifier.weak_hmac_key_warning(v: Verifier) -> Option<WeakHmacKeyWarning> {
+    match v.key {
+        .Hmac(secret) => {
+            let minimum = v.algorithm.minimum_hmac_key_size()?
+            if (secret.len() < minimum) {
+                .Some(WeakHmacKeyWarning { actual: secret.len(), minimum })
+            } else {
+                .None
+            }
+        }
+        _ => .None
+    }
+}
+
+pub fn Verifier.verify(v: Verifier, token: ParsedToken, now: UnixTime) fails { VerificationError } {
+    let actual = match token.header.get_view("alg") {
+        .Some(alg_val) => {
+            match alg_val.as_str_view() {
+                .Some(s) => s.to_owned()
+                .None => fail VerificationError.MissingTokenAlgorithm
+            }
+        }
+        .None => fail VerificationError.MissingTokenAlgorithm
+    }
+    if (actual != v.algorithm.name()) {
+        fail VerificationError.AlgorithmMismatch {
+            expected: v.algorithm.name()
+            actual: escape_for_terminal(actual)
+        }
+    }
+    validate_protected_header(token.header)?
+
+    let last_dot: u64 = 0
+    for i in 0..token.raw.len() {
+        if (token.raw.byte(i) == '.') {
+            last_dot = i
+        }
+    }
+    let signing_input_str: view str = token.raw[0..last_dot]
+    let signing_input = std.bytes.of_str(signing_input_str.to_owned())
+    let signature = try {
+        decode_base64_url(token.signature)?
+    } catch {
+        DecodeMessage { message } => fail VerificationError.DecodeSignature(message)
+    }
+    try {
+        verify_signature_bytes(v, signing_input.view_of(), signature.view_of())?
+    } catch {
+        err => {
+            match (v.key, err) {
+                (.Hmac(secret), .InvalidSignature) if secret.len() > 0 && secret[secret.len() - 1] == '\n' => {
+                    fail VerificationError.InvalidSignatureTrailingNewline
+                }
+                _ => fail err
+            }
+        }
+    }
+    validate_time_claims(token.claims, now, v.ignore_expiration)?
+}
+
+pub fn verify_signature_bytes(v: Verifier, message: [u8], signature: [u8]) fails { VerificationError } {
+    match (v.algorithm, v.key) {
+        (.HS256, .Hmac(key)) => {
+            if (!std.crypto.hmac_sha256_verify(key.view_of(), message, signature)) {
+                fail VerificationError.InvalidSignature
+            }
+        }
+        (.HS384, .Hmac(key)) => {
+            if (!std.crypto.hmac_sha384_verify(key.view_of(), message, signature)) {
+                fail VerificationError.InvalidSignature
+            }
+        }
+        (.HS512, .Hmac(key)) => {
+            if (!std.crypto.hmac_sha512_verify(key.view_of(), message, signature)) {
+                fail VerificationError.InvalidSignature
+            }
+        }
+        (.RS256, .Rsa { n, e }) => {
+            let digest = std.crypto.sha256(message)
+            try { tls.rsa_pkcs1_verify(n.view_of(), e.view_of(), .Sha256, digest, signature)? } catch {
+                _ => fail VerificationError.InvalidSignature
+            }
+        }
+        (.RS384, .Rsa { n, e }) => {
+            let digest = std.crypto.sha384(message)
+            try { tls.rsa_pkcs1_verify(n.view_of(), e.view_of(), .Sha384, digest, signature)? } catch {
+                _ => fail VerificationError.InvalidSignature
+            }
+        }
+        (.RS512, .Rsa { n, e }) => {
+            let digest = std.crypto.sha512(message)
+            try { tls.rsa_pkcs1_verify(n.view_of(), e.view_of(), .Sha512, digest, signature)? } catch {
+                _ => fail VerificationError.InvalidSignature
+            }
+        }
+        (.PS256, .Rsa { n, e }) => {
+            let digest = std.crypto.sha256(message)
+            try { tls.rsa_pss_verify(n.view_of(), e.view_of(), .Sha256, digest, signature)? } catch {
+                _ => fail VerificationError.InvalidSignature
+            }
+        }
+        (.PS384, .Rsa { n, e }) => {
+            let digest = std.crypto.sha384(message)
+            try { tls.rsa_pss_verify(n.view_of(), e.view_of(), .Sha384, digest, signature)? } catch {
+                _ => fail VerificationError.InvalidSignature
+            }
+        }
+        (.PS512, .Rsa { n, e }) => {
+            let digest = std.crypto.sha512(message)
+            try { tls.rsa_pss_verify(n.view_of(), e.view_of(), .Sha512, digest, signature)? } catch {
+                _ => fail VerificationError.InvalidSignature
+            }
+        }
+        (.ES256, .P256(pt)) => {
+            let .Some(der_sig) = ecdsa_raw_to_der(signature, 32) else {
+                fail VerificationError.InvalidSignature
+            }
+            let digest = std.crypto.sha256(message)
+            try { tls.ecdsa_verify(.P256, pt.view_of(), digest, der_sig.view_of())? } catch {
+                _ => fail VerificationError.InvalidSignature
+            }
+        }
+        (.ES384, .P384(pt)) => {
+            let .Some(der_sig) = ecdsa_raw_to_der(signature, 48) else {
+                fail VerificationError.InvalidSignature
+            }
+            let digest = std.crypto.sha384(message)
+            try { tls.ecdsa_verify(.P384, pt.view_of(), digest, der_sig.view_of())? } catch {
+                _ => fail VerificationError.InvalidSignature
+            }
+        }
+        (.ES512, .P521(pt)) => {
+            if (signature.len != 132) {
+                fail VerificationError.Es512Signature(signature.len)
+            }
+            let digest = std.crypto.sha512(message)
+            if (!p521_verify_es512(pt.view_of(), digest, signature)) {
+                fail VerificationError.InvalidSignature
+            }
+        }
+        (.EdDsa, .Ed25519(pk)) => {
+            if (signature.len != 64) {
+                fail VerificationError.InvalidSignature
+            }
+            if (!(std.crypto.ed25519_verify_bytes(pk, message, signature) is .Valid)) {
+                fail VerificationError.InvalidSignature
+            }
+        }
+        _ => fail VerificationError.InvalidSignature
+    }
+}
+
+pub fn validate_protected_header(header: view std.json.Value) fails { VerificationError } {
+    match header.get_view("b64") {
+        .Some(v) => {
+            match v.as_bool() {
+                .Some(true) => {}
+                .Some(false) => fail VerificationError.UnsupportedB64Header
+                .None => fail VerificationError.InvalidB64Header
+            }
+        }
+        .None => {}
+    }
+    if (header.get_view("crit").is_some()) {
+        fail VerificationError.UnsupportedCriticalHeaders
+    }
+}
+
+pub fn prepare_key(algorithm: Algorithm, data: [u8]) -> VerificationKey fails { VerificationError } {
+    if (algorithm.minimum_hmac_key_size().is_some()) {
+        if (is_asymmetric_key(data)) {
+            fail VerificationError.HmacKeyIsAsymmetric
+        }
+        let secret = Vec.with_capacity<u8>(data.len)
+        for b in data { secret.push(b) }
+        return .Hmac(secret)
+    }
+
+    let raw_der = try {
+        decode_public_key_material(data)?
+    } catch {
+        PemError { message } => {
+            fail VerificationError.PublicKey { algorithm: algorithm.name(), message }
+        }
+    }
+    let der = match certificate_public_key(raw_der.view_of()) {
+        .Some(spki_der) => spki_der
+        .None => raw_der
+    }
+    match algorithm {
+        .RS256 | .RS384 | .RS512 | .PS256 | .PS384 | .PS512 => {
+            let .Some(parts) = parse_rsa_public_key(der.view_of()) else {
+                fail VerificationError.PublicKey { algorithm: algorithm.name(), message: "expected RSA key" }
+            }
+            if (rsa_modulus_bits(parts.n.view_of()) < 2048) {
+                fail VerificationError.PublicKey { algorithm: algorithm.name(), message: "RSA modulus must be at least 2048 bits" }
+            }
+            if (!tls.rsa_key_ok(parts.n.view_of(), parts.e.view_of())) {
+                fail VerificationError.PublicKey { algorithm: algorithm.name(), message: "expected RSA key" }
+            }
+            .Rsa { n: parts.n, e: parts.e }
+        }
+        .ES256 => {
+            let .Some(pt) = parse_ec_public_key(der.view_of(), 0) else {
+                fail VerificationError.PublicKey { algorithm: algorithm.name(), message: "expected P-256 curve" }
+            }
+            if (!tls.ec_point_valid(.P256, pt.view_of())) {
+                fail VerificationError.PublicKey { algorithm: algorithm.name(), message: "expected P-256 curve" }
+            }
+            .P256(pt)
+        }
+        .ES384 => {
+            let .Some(pt) = parse_ec_public_key(der.view_of(), 1) else {
+                fail VerificationError.PublicKey { algorithm: algorithm.name(), message: "expected P-384 curve" }
+            }
+            if (!tls.ec_point_valid(.P384, pt.view_of())) {
+                fail VerificationError.PublicKey { algorithm: algorithm.name(), message: "expected P-384 curve" }
+            }
+            .P384(pt)
+        }
+        .ES512 => {
+            let .Some(pt) = parse_ec_public_key(der.view_of(), 2) else {
+                fail VerificationError.PublicKey { algorithm: algorithm.name(), message: "expected P-521 curve" }
+            }
+            if (!p521_point_valid(pt.view_of())) {
+                fail VerificationError.PublicKey { algorithm: algorithm.name(), message: "expected P-521 curve" }
+            }
+            .P521(pt)
+        }
+        .EdDsa => {
+            let .Some(pk) = parse_ed25519_public_key(der.view_of()) else {
+                fail VerificationError.PublicKey { algorithm: algorithm.name(), message: "expected Ed25519 key" }
+            }
+            .Ed25519(pk)
+        }
+        _ => fail VerificationError.HmacKeyIsAsymmetric
+    }
+}
+
+priv fn read_key_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { VerificationError } {
+    let st = try {
+        std.sys.Fs.stat(path)?
+    } catch {
+        err => fail VerificationError.OpenKeyFile(err.kind.message())
+    }
+    if (!(st.kind is .File)) {
+        fail VerificationError.KeyFileNotRegular
+    }
+    if (st.len > MAX_KEY_FILE_SIZE) {
+        fail VerificationError.KeyFileTooLarge
+    }
+    let bytes = try {
+        std.sys.Fs.read_regular_bounded(path, MAX_KEY_FILE_SIZE)?
+    } catch {
+        err => {
+            if (err.kind is .IsDir) {
+                fail VerificationError.KeyFileNotRegular
+            } else if (err.kind is .Invalid) {
+                match (try std.sys.Fs.stat(path)).ok() {
+                    .Some(s2) if s2.kind is .File && s2.len > MAX_KEY_FILE_SIZE => {
+                        fail VerificationError.KeyFileTooLarge
+                    }
+                    .Some(s2) if !(s2.kind is .File) => {
+                        fail VerificationError.KeyFileNotRegular
+                    }
+                    _ => fail VerificationError.KeyFileTooLarge
+                }
+            } else {
+                fail VerificationError.ReadKeyFile(err.kind.message())
+            }
+        }
+    }
+    std.bytes.Bytes.into_vec(move bytes)
+}
+
+pub fn validate_time_claims(
+    claims: view std.json.Value,
+    now: UnixTime,
+    ignore_expiration: bool
+) fails { VerificationError } {
+    if (!ignore_expiration) {
+        match classify_time_claim(claims, "exp") {
+            .Invalid(raw) => fail VerificationError.InvalidTimeClaim { claim: "exp", value: raw.clone() }
+            .Valid(exp) if exp.is_before(now.add_seconds(0 - TIME_LEEWAY_SECONDS)) => {
+                fail VerificationError.Expired
+            }
+            .Absent | .Valid(_) => {}
+        }
+    }
+    match classify_time_claim(claims, "nbf") {
+        .Invalid(raw) => fail VerificationError.InvalidTimeClaim { claim: "nbf", value: raw.clone() }
+        .Valid(nbf) if nbf.is_after(now.add_seconds(TIME_LEEWAY_SECONDS)) => {
+            fail VerificationError.NotValidYet
+        }
+        .Absent | .Valid(_) => {}
+    }
+}

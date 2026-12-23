@@ -1,0 +1,408 @@
+namespace jwtdebug
+
+pub struct CliError {
+    pub message: str
+}
+
+@derive(Eq)
+pub struct Flags {
+    pub key_file: Option<str>
+    pub algorithm: Option<str>
+    pub header: bool
+    pub claims: bool
+    pub signature: bool
+    pub expiration: bool
+    pub ignore_expiration: bool
+    pub verify_signature: bool
+    pub show_help: bool
+    pub show_version: bool
+    pub quiet: bool
+    pub verbose: bool
+    pub raw_claims: bool
+    pub strict: bool
+}
+
+pub struct ParsedArgs {
+    pub flags: Flags
+    pub tokens: Vec<str>
+    pub warnings: Vec<str>
+}
+
+pub fn help_text() -> str {
+    """
+    JWT Debug Tool - Decode and analyze JWT tokens
+
+    Usage: jwtdebug [OPTIONS] [token]...
+
+    Arguments:
+      [token]...  
+
+    Options:
+      -H, --header[=<HEADER>]
+              show token header
+      -c, --claims[=<CLAIMS>]
+              show token claims (payload) [default: true]
+      -s, --signature[=<SIGNATURE>]
+              show token signature
+      -a, --all[=<SHOW_ALL>]
+              show all token parts and info
+      -e, --expiration[=<EXPIRATION>]
+              check token expiration status
+          --raw-claims[=<RAW_CLAIMS>]
+              output only raw claims JSON (for piping to jq)
+      -V, --verify[=<VERIFY_SIGNATURE>]
+              verify token signature (requires --key-file)
+          --algorithm <algorithm>
+              expected signing algorithm for verification
+      -k, --key-file <file>
+              key file for signature verification
+          --ignore-expiration[=<IGNORE_EXPIRATION>]
+              ignore token expiration when verifying
+          --strict[=<STRICT>]
+              disable smart extraction (expect exact JWT input)
+          --version[=<SHOW_VERSION>]
+              show version information
+      -q, --quiet[=<QUIET>]
+              suppress informational notices
+      -v, --verbose[=<VERBOSE>]
+              enable verbose output for debugging
+      -h, --help[=<SHOW_HELP>]
+              Print help
+
+    If no token is provided, jwtdebug reads from stdin.
+
+    Examples:
+      jwtdebug eyJhbGci...              # Decode a token
+      echo "Bearer eyJ..." | jwtdebug   # Read from pipe
+      pbpaste | jwtdebug                # Decode from the macOS clipboard
+      jwtdebug -a token                 # Show all token parts and expiration
+      jwtdebug -V -k pub.pem --algorithm RS256 token
+                                        # Verify with a trusted algorithm and key
+      jwtdebug --raw-claims token | jq  # Pipe claims to jq
+
+    Exit codes:
+      0  Success
+      1  General error
+      2  Invalid token format
+      3  Signature verification failed
+
+    Token inputs are limited to 1 MiB per argument or stdin line.
+
+    For more information, see: https://github.com/rselbach/jwtdebug
+    """
+}
+
+priv fn is_known_long_flag(name: str) -> bool {
+    name == "header"
+        || name == "claims"
+        || name == "signature"
+        || name == "all"
+        || name == "expiration"
+        || name == "raw-claims"
+        || name == "verify"
+        || name == "algorithm"
+        || name == "key-file"
+        || name == "ignore-expiration"
+        || name == "strict"
+        || name == "version"
+        || name == "quiet"
+        || name == "verbose"
+        || name == "help"
+        || name == "key"
+        || name == "sig"
+        || name == "expiry"
+        || name == "ignore-exp"
+}
+
+priv fn normalize_arg(text: str) -> str {
+    if (text.starts_with("--") || !text.starts_with("-") || text == "-") {
+        return text.clone()
+    }
+    let body: view str = text[1..]
+    let eq_idx = (try body.find("=")).ok()
+    let name: view str = match eq_idx {
+        .Some(idx) => body[0..idx]
+        .None => body
+    }
+    if (is_known_long_flag(name.to_owned())) {
+        "-$text"
+    } else {
+        text.clone()
+    }
+}
+
+priv fn parse_bool_val(flag: str, raw: Option<str>) -> bool fails { CliError } {
+    match raw {
+        .None => true
+        .Some(v) => {
+            if (v == "true") {
+                true
+            } else if (v == "false") {
+                false
+            } else {
+                fail CliError { message: "error: invalid value '$v' for '$flag': invalid boolean value" }
+            }
+        }
+    }
+}
+
+priv fn split_flag_eq(arg: str) -> (str, Option<str>) {
+    match (try arg.find("=")).ok() {
+        .Some(idx) => {
+            let k: view str = arg[0..idx]
+            let v: view str = arg[(idx + 1)..]
+            (k.to_owned(), .Some(v.to_owned()))
+        }
+        .None => (arg.clone(), .None)
+    }
+}
+
+pub fn parse_args(raw_args: Vec<str>) -> ParsedArgs fails { CliError } {
+    let header: bool = false
+    let claims: bool = true
+    let signature: Option<bool> = .None
+    let show_all: bool = false
+    let expiration: Option<bool> = .None
+    let raw_claims: bool = false
+    let verify_signature: bool = false
+    let algorithm: Option<str> = .None
+    let key_file: Option<str> = .None
+    let ignore_expiration: Option<bool> = .None
+    let strict: bool = false
+    let show_version: bool = false
+    let quiet: bool = false
+    let verbose: bool = false
+    let show_help: bool = false
+
+    let dep_key: Option<str> = .None
+    let dep_sig: Option<bool> = .None
+    let dep_expiry: Option<bool> = .None
+    let dep_ignore_exp: Option<bool> = .None
+
+    let tokens: Vec<str> = []
+    let options_done: bool = false
+    let i: u64 = 0
+
+    while (i < raw_args.len()) {
+        let orig: view str = raw_args[i]
+        i += 1
+        if (options_done) {
+            tokens.push(orig.to_owned())
+            continue
+        }
+        if (orig == "--") {
+            options_done = true
+            continue
+        }
+        if (!orig.starts_with("-") || orig == "-") {
+            tokens.push(orig.to_owned())
+            continue
+        }
+
+        let norm = normalize_arg(orig.to_owned())
+        if (norm.starts_with("--")) {
+            let (name, eq_val) = split_flag_eq(norm)
+            if (name == "--header") {
+                header = parse_bool_val(name, eq_val)?
+            } else if (name == "--claims") {
+                claims = parse_bool_val(name, eq_val)?
+            } else if (name == "--signature") {
+                signature = .Some(parse_bool_val(name, eq_val)?)
+            } else if (name == "--all") {
+                show_all = parse_bool_val(name, eq_val)?
+            } else if (name == "--expiration") {
+                expiration = .Some(parse_bool_val(name, eq_val)?)
+            } else if (name == "--raw-claims") {
+                raw_claims = parse_bool_val(name, eq_val)?
+            } else if (name == "--verify") {
+                verify_signature = parse_bool_val(name, eq_val)?
+            } else if (name == "--ignore-expiration") {
+                ignore_expiration = .Some(parse_bool_val(name, eq_val)?)
+            } else if (name == "--strict") {
+                strict = parse_bool_val(name, eq_val)?
+            } else if (name == "--version") {
+                show_version = parse_bool_val(name, eq_val)?
+            } else if (name == "--quiet") {
+                quiet = parse_bool_val(name, eq_val)?
+            } else if (name == "--verbose") {
+                verbose = parse_bool_val(name, eq_val)?
+            } else if (name == "--help") {
+                show_help = parse_bool_val(name, eq_val)?
+            } else if (name == "--sig") {
+                dep_sig = .Some(parse_bool_val(name, eq_val)?)
+            } else if (name == "--expiry") {
+                dep_expiry = .Some(parse_bool_val(name, eq_val)?)
+            } else if (name == "--ignore-exp") {
+                dep_ignore_exp = .Some(parse_bool_val(name, eq_val)?)
+            } else if (name == "--algorithm") {
+                let v = match eq_val {
+                    .Some(s) => s
+                    .None => {
+                        if (i >= raw_args.len()) {
+                            fail CliError { message: "error: a value is required for '--algorithm <algorithm>' but none was supplied" }
+                        }
+                        let next: view str = raw_args[i]
+                        i += 1
+                        next.to_owned()
+                    }
+                }
+                algorithm = .Some(v)
+            } else if (name == "--key-file") {
+                let v = match eq_val {
+                    .Some(s) => s
+                    .None => {
+                        if (i >= raw_args.len()) {
+                            fail CliError { message: "error: a value is required for '--key-file <file>' but none was supplied" }
+                        }
+                        let next: view str = raw_args[i]
+                        i += 1
+                        next.to_owned()
+                    }
+                }
+                key_file = .Some(v)
+            } else if (name == "--key") {
+                let v = match eq_val {
+                    .Some(s) => s
+                    .None => {
+                        if (i >= raw_args.len()) {
+                            fail CliError { message: "error: a value is required for '--key <DEPRECATED_KEY>' but none was supplied" }
+                        }
+                        let next: view str = raw_args[i]
+                        i += 1
+                        next.to_owned()
+                    }
+                }
+                dep_key = .Some(v)
+            } else {
+                fail CliError { message: "error: unexpected argument '$orig' found" }
+            }
+        } else {
+            // Short flag(s): handle optional =val for single short flags, or bundled flags.
+            let body: view str = norm[1..]
+            let eq_idx = (try body.find("=")).ok()
+            if (eq_idx is .Some(idx)) {
+                let short_ch: view str = body[0..idx]
+                let val_str: view str = body[(idx + 1)..]
+                let val_opt: Option<str> = .Some(val_str.to_owned())
+                if (short_ch == "H") {
+                    header = parse_bool_val("-H", val_opt)?
+                } else if (short_ch == "c") {
+                    claims = parse_bool_val("-c", val_opt)?
+                } else if (short_ch == "s") {
+                    signature = .Some(parse_bool_val("-s", val_opt)?)
+                } else if (short_ch == "a") {
+                    show_all = parse_bool_val("-a", val_opt)?
+                } else if (short_ch == "e") {
+                    expiration = .Some(parse_bool_val("-e", val_opt)?)
+                } else if (short_ch == "V") {
+                    verify_signature = parse_bool_val("-V", val_opt)?
+                } else if (short_ch == "q") {
+                    quiet = parse_bool_val("-q", val_opt)?
+                } else if (short_ch == "v") {
+                    verbose = parse_bool_val("-v", val_opt)?
+                } else if (short_ch == "h") {
+                    show_help = parse_bool_val("-h", val_opt)?
+                } else if (short_ch == "k") {
+                    key_file = val_opt
+                } else {
+                    fail CliError { message: "error: unexpected argument '$orig' found" }
+                }
+            } else {
+                let j: u64 = 0
+                while (j < body.len()) {
+                    let b = body.byte(j)
+                    j += 1
+                    if (b == 'H') {
+                        header = true
+                    } else if (b == 'c') {
+                        claims = true
+                    } else if (b == 's') {
+                        signature = .Some(true)
+                    } else if (b == 'a') {
+                        show_all = true
+                    } else if (b == 'e') {
+                        expiration = .Some(true)
+                    } else if (b == 'V') {
+                        verify_signature = true
+                    } else if (b == 'q') {
+                        quiet = true
+                    } else if (b == 'v') {
+                        verbose = true
+                    } else if (b == 'h') {
+                        show_help = true
+                    } else if (b == 'k') {
+                        if (j < body.len()) {
+                            let rest: view str = body[j..]
+                            key_file = .Some(rest.to_owned())
+                            j = body.len()
+                        } else if (i < raw_args.len()) {
+                            let next: view str = raw_args[i]
+                            i += 1
+                            key_file = .Some(next.to_owned())
+                        } else {
+                            fail CliError { message: "error: a value is required for '--key-file <file>' but none was supplied" }
+                        }
+                    } else {
+                        fail CliError { message: "error: unexpected argument '$orig' found" }
+                    }
+                }
+            }
+        }
+    }
+
+    if (!show_help && algorithm.is_some() && !verify_signature) {
+        fail CliError { message: "error: --algorithm requires --verify" }
+    }
+
+    let warnings: Vec<str> = []
+    if (dep_key.is_some()) {
+        warnings.push("Warning: --key is deprecated, use --key-file")
+    }
+    if (dep_sig.is_some()) {
+        warnings.push("Warning: --sig is deprecated, use --signature")
+    }
+    if (dep_expiry.is_some()) {
+        warnings.push("Warning: --expiry is deprecated, use --expiration")
+    }
+    if (dep_ignore_exp.is_some()) {
+        warnings.push("Warning: --ignore-exp is deprecated, use --ignore-expiration")
+    }
+
+    let resolved_key: Option<str> = match key_file {
+        .Some(k) => .Some(k)
+        .None => dep_key
+    }
+    let resolved_sig: bool = match signature {
+        .Some(v) => v
+        .None => dep_sig ?? false
+    }
+    let resolved_exp: bool = match expiration {
+        .Some(v) => v
+        .None => dep_expiry ?? false
+    }
+    let resolved_ignore_exp: bool = match ignore_expiration {
+        .Some(v) => v
+        .None => dep_ignore_exp ?? false
+    }
+
+    ParsedArgs {
+        flags: Flags {
+            key_file: resolved_key
+            algorithm
+            header: header || show_all
+            claims: claims || show_all
+            signature: resolved_sig || show_all
+            expiration: resolved_exp || show_all
+            ignore_expiration: resolved_ignore_exp
+            verify_signature
+            show_help
+            show_version
+            quiet
+            verbose
+            raw_claims
+            strict
+        }
+        tokens
+        warnings
+    }
+}

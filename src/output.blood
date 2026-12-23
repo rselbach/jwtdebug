@@ -1,0 +1,154 @@
+namespace jwtdebug
+
+pub fn escape_for_terminal(value: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while (at < value.len()) {
+        let dec = std.text.decode_char(value, at)
+        let cp: u32 = dec.c
+        if (cp == '\t') {
+            out.push_str("\\t")
+        } else if (cp == '\r') {
+            out.push_str("\\r")
+        } else if (cp == '\n') {
+            out.push_str("\\n")
+        } else if (cp == '\\') {
+            out.push_str("\\\\")
+        } else if (cp == '\'') {
+            out.push_str("\\'")
+        } else if (cp == '"') {
+            out.push_str("\\\"")
+        } else if (cp >= 0x20 && cp <= 0x7e) {
+            out.push_byte(cp.to_u8())
+        } else if (cp < 0x20 || (cp >= 0x7f && cp <= 0x9f)) {
+            push_unicode_escape(mut out, cp)
+        } else {
+            // Preserve printable non-ASCII UTF-8 bytes verbatim.
+            let slice: view str = value[at..(at + dec.len)]
+            out.push_str(slice)
+        }
+        at += dec.len
+    }
+    out.to_str() ?? ""
+}
+
+priv fn push_unicode_escape(mut out: std.bytes.Bytes, cp: u32) {
+    out.push_str("\\u{")
+    let v: u64 = cp.to_u64()
+    if (v == 0) {
+        out.push_byte('0')
+    } else {
+        let started = false
+        let shift: i64 = 20
+        while (shift >= 0) {
+            let nibble = (v >> shift.to_u64()) & 0xf
+            if (started || nibble != 0) {
+                out.push_byte(std.enc.hex_digit_lower(nibble))
+                started = true
+            }
+            shift -= 4
+        }
+    }
+    out.push_byte('}')
+}
+
+pub struct OutputErrors {
+    pub stdout: Option<std.sys.IoError>
+    pub stderr: Option<std.sys.IoError>
+}
+
+pub fn OutputErrors.only_broken_pipes(e: OutputErrors) -> bool {
+    let out_ok = match e.stdout {
+        .Some(err) => err.kind is std.sys.IoKind.BrokenPipe
+        .None => true
+    }
+    let err_ok = match e.stderr {
+        .Some(err) => err.kind is std.sys.IoKind.BrokenPipe
+        .None => true
+    }
+    out_ok && err_ok
+}
+
+pub fn OutputErrors.format(e: OutputErrors) -> str {
+    match (e.stdout, e.stderr) {
+        (.Some(out_err), .Some(err_err)) => "${format_io_error(out_err)}; ${format_io_error(err_err)}"
+        (.Some(out_err), .None) => format_io_error(out_err)
+        (.None, .Some(err_err)) => format_io_error(err_err)
+        (.None, .None) => ""
+    }
+}
+
+priv fn format_io_error(err: std.sys.IoError) -> str {
+    err.kind.message()
+}
+
+pub struct Output {
+    pub stdout_error: Option<std.sys.IoError>
+    pub stderr_error: Option<std.sys.IoError>
+}
+
+pub fn Output.new() -> Output {
+    Output { stdout_error: .None, stderr_error: .None }
+}
+
+pub fn Output.stdout_line(mut o: Output, line: str) needs { std.sys.Stdio } {
+    if (o.stdout_error.is_some()) { return }
+    let buf = std.bytes.Bytes.with_capacity(line.len() + 1)
+    buf.push_str(line)
+    buf.push_byte('\n')
+    try {
+        std.sys.Stdio.write_out(buf.view_of())?
+    } catch {
+        std.sys.IoError { kind, path } => {
+            o.stdout_error = .Some(std.sys.IoError { kind, path })
+        }
+    }
+}
+
+pub fn Output.stderr_line(mut o: Output, line: str) needs { std.sys.Stdio } {
+    if (o.stderr_error.is_some()) { return }
+    let buf = std.bytes.Bytes.with_capacity(line.len() + 1)
+    buf.push_str(line)
+    buf.push_byte('\n')
+    try {
+        std.sys.Stdio.write_err_bytes(buf.view_of())?
+    } catch {
+        std.sys.IoError { kind, path } => {
+            o.stderr_error = .Some(std.sys.IoError { kind, path })
+        }
+    }
+}
+
+pub fn Output.stdout_text(mut o: Output, text: str) needs { std.sys.Stdio } {
+    if (o.stdout_error.is_some()) { return }
+    let buf = std.bytes.Bytes.with_capacity(text.len())
+    buf.push_str(text)
+    try {
+        std.sys.Stdio.write_out(buf.view_of())?
+    } catch {
+        std.sys.IoError { kind, path } => {
+            o.stdout_error = .Some(std.sys.IoError { kind, path })
+        }
+    }
+}
+
+pub fn Output.stderr_text(mut o: Output, text: str) needs { std.sys.Stdio } {
+    if (o.stderr_error.is_some()) { return }
+    let buf = std.bytes.Bytes.with_capacity(text.len())
+    buf.push_str(text)
+    try {
+        std.sys.Stdio.write_err_bytes(buf.view_of())?
+    } catch {
+        std.sys.IoError { kind, path } => {
+            o.stderr_error = .Some(std.sys.IoError { kind, path })
+        }
+    }
+}
+
+pub fn Output.finish(move o: Output) -> Option<OutputErrors> {
+    if (o.stdout_error.is_some() || o.stderr_error.is_some()) {
+        .Some(OutputErrors { stdout: o.stdout_error, stderr: o.stderr_error })
+    } else {
+        .None
+    }
+}

@@ -1,0 +1,32 @@
+namespace jwtdebug
+
+priv const TV_P521_POINT_HEX: str = "0400386a2b8ba6ffd3003857b5cd5e817fc7324603f77f52827a4986e4b95390d5c00998448a5c8bc810f3a4375d5fa997ac83d24a3f2ca46f7bbfec7d52363d4ba99100b84a5e60fd435a4378217e75a395d17b017e49a11cf99f6b93b77976eb4e8d9567b30f39b9c3a012ebb0edc5f6130a6e8c4ef6ed564870476a6cce5283f1cf9797"
+priv const TV_P521_DIGEST_HEX: str = "feb5b9fa16d397fffc75ebf848ef6ce6024ecad3cc0aeed234d06004251cc4bb5cb06bca020ad4daf0cf43c09ffec15fff8cebececd7e663253484bd0a67c1d8"
+priv const TV_P521_SIG_HEX: str = "01cedd8abf968e5aff5a6f63df9bc2fb47f4b69d402927820e7fb9285cb78f68c1b9e41d3d72fbaa5f40a5b65cb6dda2e68c56d02ac9c77cb3684e5a5f5694c5482901e40a3dd6f0bced42d761e41d74c1db3aa8fbed28ff62772fed64593a0e2d67d914488771dedde6ba78c14d07eb8c2c19d173eb070d7b936fccaa9f0e7bc5432c34"
+
+test "p521 verifies valid openssl es512 signature and rejects tampered inputs" {
+    let pt = std.enc.hex_decode_vec(TV_P521_POINT_HEX)?
+    let digest = std.enc.hex_decode_vec(TV_P521_DIGEST_HEX)?
+    let sig = std.enc.hex_decode_vec(TV_P521_SIG_HEX)?
+    assert p521_point_valid(pt.view_of())
+    assert p521_verify_es512(pt.view_of(), digest.view_of(), sig.view_of())
+
+    // Flip one bit in signature
+    let bad_sig = sig.clone()
+    bad_sig[131] = bad_sig[131] ^ 1
+    assert !p521_verify_es512(pt.view_of(), digest.view_of(), bad_sig.view_of())
+
+    // Flip one bit in digest
+    let bad_digest = digest.clone()
+    bad_digest[0] = bad_digest[0] ^ 1
+    assert !p521_verify_es512(pt.view_of(), bad_digest.view_of(), sig.view_of())
+
+    // Invalid point
+    let bad_pt = pt.clone()
+    bad_pt[10] = bad_pt[10] ^ 1
+    assert !p521_point_valid(bad_pt.view_of())
+    assert !p521_verify_es512(bad_pt.view_of(), digest.view_of(), sig.view_of())
+
+    // Wrong signature length
+    assert !p521_verify_es512(pt.view_of(), digest.view_of(), sig.view_of()[0..131])
+}

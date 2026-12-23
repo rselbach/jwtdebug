@@ -1,0 +1,114 @@
+namespace jwtdebug
+
+enum ResolvedClaim {
+    Past { at: str, seconds: I128 }
+    Future { at: str, seconds: I128 }
+    Absent
+    Invalid(str)
+}
+
+pub fn check_expiration(claims: view std.json.Value, now: UnixTime, mut output: Output) needs { std.sys.Stdio } {
+    output.stdout_line("EXPIRATION:")
+    print_expiration(resolve_claim(claims, "exp", now), mut output)
+    print_not_before(resolve_claim(claims, "nbf", now), mut output)
+    print_issued_at(resolve_claim(claims, "iat", now), mut output)
+    output.stdout_line("")
+}
+
+priv fn resolve_claim(claims: view std.json.Value, name: str, now: UnixTime) -> ResolvedClaim {
+    match classify_time_claim(claims, name) {
+        .Absent => .Absent
+        .Invalid(raw) => .Invalid(raw)
+        .Valid(date) => resolve_date(date, now)
+    }
+}
+
+priv fn resolve_date(date: NumericDate, now: UnixTime) -> ResolvedClaim {
+    let seconds = date.rounded_seconds()
+    let timestamp = format_timestamp(seconds)
+    if (date.is_after(now)) {
+        .Future { at: timestamp, seconds: seconds.sub_nonneg(now.whole_seconds()) }
+    } else {
+        .Past { at: timestamp, seconds: now.whole_seconds().sub_nonneg(seconds) }
+    }
+}
+
+priv fn push_padded(mut out: std.bytes.Bytes, value: u64, width: u64) {
+    let tmp = std.bytes.Bytes.new()
+    tmp.push_u64(value)
+    let w = width
+    while (tmp.len() < w) {
+        out.push_byte('0')
+        w -= 1
+    }
+    out.push_bytes(tmp.view_of())
+}
+
+pub fn format_timestamp(seconds: I128) -> str {
+    let .Some(sec) = seconds.to_i64() else {
+        return seconds.to_str()
+    }
+    // 0000-01-01 to 9999-12-31 (inclusive) days from 1970-01-01: -719528..=2932896
+    let days = sec / 86400
+    let rem = sec % 86400
+    if (rem < 0) {
+        days -= 1
+        rem += 86400
+    }
+    if (days < -719528 || days > 2932896) {
+        return seconds.to_str()
+    }
+    let dt = std.time.civil_from_days(days)
+    if (dt.year < -9999 || dt.year > 9999) {
+        return seconds.to_str()
+    }
+    let hour = (rem / 3600).to_u64()
+    let minute = ((rem % 3600) / 60).to_u64()
+    let second = (rem % 60).to_u64()
+    let out = std.bytes.Bytes.with_capacity(24)
+    if (dt.year < 0) {
+        out.push_byte('-')
+        push_padded(mut out, (0 - dt.year).to_u64(), 4)
+    } else {
+        push_padded(mut out, dt.year.to_u64(), 4)
+    }
+    out.push_byte('-')
+    push_padded(mut out, dt.month.to_u64(), 2)
+    out.push_byte('-')
+    push_padded(mut out, dt.day.to_u64(), 2)
+    out.push_byte('T')
+    push_padded(mut out, hour, 2)
+    out.push_byte(':')
+    push_padded(mut out, minute, 2)
+    out.push_byte(':')
+    push_padded(mut out, second, 2)
+    out.push_byte('Z')
+    out.to_str() ?? seconds.to_str()
+}
+
+priv fn print_expiration(claim: ResolvedClaim, mut output: Output) needs { std.sys.Stdio } {
+    match claim {
+        .Past { at, seconds } => output.stdout_line("Token expired at $at (${seconds.to_str()} seconds ago)")
+        .Future { at, seconds } => output.stdout_line("Token expires at $at (${seconds.to_str()} seconds from now)")
+        .Absent => output.stdout_line("No expiration claim found")
+        .Invalid(value) => output.stdout_line("Unrecognized exp value: $value")
+    }
+}
+
+priv fn print_not_before(claim: ResolvedClaim, mut output: Output) needs { std.sys.Stdio } {
+    match claim {
+        .Past { at, seconds } => output.stdout_line("Token valid since $at (${seconds.to_str()} seconds ago)")
+        .Future { at, seconds } => output.stdout_line("Token not valid yet. Valid from $at (in ${seconds.to_str()} seconds)")
+        .Absent => {}
+        .Invalid(value) => output.stdout_line("Unrecognized nbf value: $value")
+    }
+}
+
+priv fn print_issued_at(claim: ResolvedClaim, mut output: Output) needs { std.sys.Stdio } {
+    match claim {
+        .Past { at, seconds } => output.stdout_line("Issued at: $at (${seconds.to_str()} seconds ago)")
+        .Future { at, seconds } => output.stdout_line("Issued at: $at (${seconds.to_str()} seconds from now)")
+        .Absent => {}
+        .Invalid(value) => output.stdout_line("Unrecognized iat value: $value")
+    }
+}

@@ -1,0 +1,164 @@
+namespace jwtdebug
+
+test "boolean defaults are preserved" {
+    let parsed = parse_args([])?
+    assert parsed.flags == Flags {
+        key_file: .None
+        algorithm: .None
+        header: false
+        claims: true
+        signature: false
+        expiration: false
+        ignore_expiration: false
+        verify_signature: false
+        show_help: false
+        show_version: false
+        quiet: false
+        verbose: false
+        raw_claims: false
+        strict: false
+    }
+    assert parsed.warnings.is_empty()
+}
+
+priv fn flag_is_enabled(flags: Flags, id: u8) -> bool {
+    match id {
+        0 => flags.header
+        1 => flags.claims
+        2 => flags.signature
+        3 => flags.expiration
+        4 => flags.raw_claims
+        5 => flags.verify_signature
+        6 => flags.ignore_expiration
+        7 => flags.strict
+        8 => flags.show_version
+        9 => flags.show_help
+        10 => flags.quiet
+        _ => flags.verbose
+    }
+}
+
+priv fn check_bool_forms(forms: Vec<str>, field_id: u8) fails { CliError } {
+    let suffixes: Vec<str> = ["", "=true", "=false"]
+    let wants: Vec<bool> = [true, true, false]
+    for f in forms {
+        for i in 0..suffixes.len() {
+            let arg = "$f${suffixes[i]}"
+            let parsed = parse_args([arg, "false"])?
+            assert flag_is_enabled(parsed.flags, field_id) == wants[i]
+            assert parsed.tokens.len() == 1
+            assert parsed.tokens[0] == "false"
+        }
+    }
+}
+
+test "boolean flags accept optional values after equals" {
+    check_bool_forms(["-header", "--header", "-H"], 0)?
+    check_bool_forms(["-claims", "--claims", "-c"], 1)?
+    check_bool_forms(["-signature", "--signature", "-s"], 2)?
+    check_bool_forms(["-all", "--all", "-a"], 0)?
+    check_bool_forms(["-expiration", "--expiration", "-e"], 3)?
+    check_bool_forms(["-raw-claims", "--raw-claims"], 4)?
+    check_bool_forms(["-verify", "--verify", "-V"], 5)?
+    check_bool_forms(["-ignore-expiration", "--ignore-expiration"], 6)?
+    check_bool_forms(["-strict", "--strict"], 7)?
+    check_bool_forms(["-version", "--version"], 8)?
+    check_bool_forms(["-help", "--help", "-h"], 9)?
+    check_bool_forms(["-quiet", "--quiet", "-q"], 10)?
+    check_bool_forms(["-verbose", "--verbose", "-v"], 11)?
+    check_bool_forms(["-sig", "--sig"], 2)?
+    check_bool_forms(["-expiry", "--expiry"], 3)?
+    check_bool_forms(["-ignore-exp", "--ignore-exp"], 6)?
+}
+
+test "all overrides explicitly disabled display flags" {
+    let alls: Vec<str> = ["-all", "--all=true", "-a"]
+    for a in alls {
+        let parsed = parse_args([
+            a.clone(),
+            "--header=false",
+            "--claims=false",
+            "--signature=false",
+            "--sig=false",
+            "--expiration=false",
+            "--expiry=false"
+        ])?
+        assert parsed.flags.header
+        assert parsed.flags.claims
+        assert parsed.flags.signature
+        assert parsed.flags.expiration
+    }
+
+    let parsed = parse_args(["--all=false", "--claims=false", "--signature=true"])?
+    assert !parsed.flags.header
+    assert !parsed.flags.claims
+    assert parsed.flags.signature
+    assert !parsed.flags.expiration
+}
+
+test "supports legacy argument forms" {
+    let parsed = parse_args(["-all", "-claims=false", "-expiry", "token"])?
+    assert parsed.flags.header
+    assert parsed.flags.claims
+    assert parsed.flags.signature
+    assert parsed.flags.expiration
+    assert parsed.tokens.len() == 1
+    assert parsed.tokens[0] == "token"
+    assert parsed.warnings.len() == 1
+}
+
+test "options can follow tokens and double dash stops parsing" {
+    let parsed = parse_args(["first", "--quiet", "--", "--verbose"])?
+    assert parsed.flags.quiet
+    assert !parsed.flags.verbose
+    assert parsed.tokens.len() == 2
+    assert parsed.tokens[0] == "first"
+    assert parsed.tokens[1] == "--verbose"
+}
+
+test "current key option wins over deprecated alias" {
+    let parsed = parse_args(["--key-file", "new", "--key", "old"])?
+    assert parsed.flags.key_file == .Some("new")
+    let rev = parse_args(["--key", "old", "--key-file", "new"])?
+    assert rev.flags.key_file == .Some("new")
+}
+
+test "deprecated boolean aliases warn when false" {
+    let names: Vec<str> = ["sig", "expiry", "ignore-exp"]
+    let warns: Vec<str> = [
+        "Warning: --sig is deprecated, use --signature",
+        "Warning: --expiry is deprecated, use --expiration",
+        "Warning: --ignore-exp is deprecated, use --ignore-expiration"
+    ]
+    let prefixes: Vec<str> = ["-", "--"]
+    for i in 0..names.len() {
+        for p in prefixes {
+            let arg = "$p${names[i]}=false"
+            let parsed = parse_args([arg])?
+            assert parsed.warnings.len() == 1
+            assert parsed.warnings[0] == warns[i]
+        }
+    }
+}
+
+test "current boolean options win over deprecated aliases in both orders" {
+    let currents: Vec<str> = ["signature", "expiration", "ignore-expiration"]
+    let deps: Vec<str> = ["sig", "expiry", "ignore-exp"]
+    let ids: Vec<u8> = [2, 3, 6]
+    let prefixes: Vec<str> = ["-", "--"]
+    let wants: Vec<bool> = [false, true]
+    for i in 0..currents.len() {
+        for p in prefixes {
+            for w in wants {
+                let cw = if (w) { "true" } else { "false" }
+                let dw = if (w) { "false" } else { "true" }
+                let ca = "$p${currents[i]}=$cw"
+                let da = "$p${deps[i]}=$dw"
+                let p1 = parse_args([ca.clone(), da.clone()])?
+                let p2 = parse_args([da, ca])?
+                assert flag_is_enabled(p1.flags, ids[i]) == w
+                assert flag_is_enabled(p2.flags, ids[i]) == w
+            }
+        }
+    }
+}

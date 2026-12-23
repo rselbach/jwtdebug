@@ -1,0 +1,22 @@
+namespace jwtdebug
+
+test "escape_for_terminal escapes control and quote characters" {
+    assert escape_for_terminal("Troy Barnes") == "Troy Barnes"
+    assert escape_for_terminal("\x1b]0;Greendale\x07") == "\\u{1b}]0;Greendale\\u{7}"
+    assert escape_for_terminal("a\tb\rc\n\"'\\") == "a\\tb\\rc\\n\\\"\\'\\\\"
+    assert escape_for_terminal("这是测试") == "这是测试"
+}
+
+test "OutputErrors detects broken pipes only" {
+    let bp = OutputErrors {
+        stdout: .Some(std.sys.IoError { kind: .BrokenPipe, path: "<stdout>" })
+        stderr: .None
+    }
+    assert bp.only_broken_pipes()
+
+    let other = OutputErrors {
+        stdout: .Some(std.sys.IoError { kind: .Other { code: 5 }, path: "<stdout>" })
+        stderr: .None
+    }
+    assert !other.only_broken_pipes()
+}

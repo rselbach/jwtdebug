@@ -1,0 +1,380 @@
+namespace jwtdebug
+
+// NIST P-521 (secp521r1) parameters in little-endian 64-bit limbs.
+priv const P521_P: [u64; 9] = [0xffffffffffffffff, 0xffffffffffffffff, 0xffffffffffffffff, 0xffffffffffffffff, 0xffffffffffffffff, 0xffffffffffffffff, 0xffffffffffffffff, 0xffffffffffffffff, 0x00000000000001ff]
+priv const P521_N: [u64; 9] = [0xbb6fb71e91386409, 0x3bb5c9b8899c47ae, 0x7fcc0148f709a5d0, 0x51868783bf2f966b, 0xfffffffffffffffa, 0xffffffffffffffff, 0xffffffffffffffff, 0xffffffffffffffff, 0x00000000000001ff]
+priv const P521_B: [u64; 9] = [0xef451fd46b503f00, 0x3573df883d2c34f1, 0x1652c0bd3bb1bf07, 0x56193951ec7e937b, 0xb8b489918ef109e1, 0xa2da725b99b315f3, 0x929a21a0b68540ee, 0x953eb9618e1c9a1f, 0x0000000000000051]
+priv const P521_GX: [u64; 9] = [0xf97e7e31c2e5bd66, 0x3348b3c1856a429b, 0xfe1dc127a2ffa8de, 0xa14b5e77efe75928, 0xf828af606b4d3dba, 0x9c648139053fb521, 0x9e3ecb662395b442, 0x858e06b70404e9cd, 0x00000000000000c6]
+priv const P521_GY: [u64; 9] = [0x88be94769fd16650, 0x353c7086a272c240, 0xc550b9013fad0761, 0x97ee72995ef42640, 0x17afbd17273e662c, 0x98f54449579b4468, 0x5c8a5fb42c7d1bd9, 0x39296a789a3bc004, 0x0000000000000118]
+priv const P521_N_MINUS_2: [u64; 9] = [0xbb6fb71e91386407, 0x3bb5c9b8899c47ae, 0x7fcc0148f709a5d0, 0x51868783bf2f966b, 0xfffffffffffffffa, 0xffffffffffffffff, 0xffffffffffffffff, 0xffffffffffffffff, 0x00000000000001ff]
+priv const P521_P_MINUS_2: [u64; 9] = [0xfffffffffffffffd, 0xffffffffffffffff, 0xffffffffffffffff, 0xffffffffffffffff, 0xffffffffffffffff, 0xffffffffffffffff, 0xffffffffffffffff, 0xffffffffffffffff, 0x00000000000001ff]
+
+@derive(Copy, Eq)
+struct U576 {
+    limbs: [u64; 9]
+}
+
+priv fn u576_zero() -> U576 {
+    U576 { limbs: [0; 9] }
+}
+
+priv fn u576_one() -> U576 {
+    U576 { limbs: [1, 0, 0, 0, 0, 0, 0, 0, 0] }
+}
+
+priv fn u576_from_limbs(limbs: [u64; 9]) -> U576 {
+    U576 { limbs }
+}
+
+priv fn u576_is_zero(a: U576) -> bool {
+    for i in 0..9 {
+        if (a.limbs[i] != 0) { return false }
+    }
+    true
+}
+
+priv fn u576_cmp(a: U576, b: U576) -> Ordering {
+    let i: u64 = 9
+    while (i > 0) {
+        i -= 1
+        if (a.limbs[i] < b.limbs[i]) { return .Less }
+        if (a.limbs[i] > b.limbs[i]) { return .Greater }
+    }
+    .Equal
+}
+
+priv fn u576_get_bit(a: U576, bit: u64) -> bool {
+    let limb = bit / 64
+    let shift = bit % 64
+    if (limb >= 9) { return false }
+    ((a.limbs[limb] >> shift) & 1) == 1
+}
+
+@overflow(wrap)
+priv fn add_with_carry(a: u64, b: u64, carry: u64) -> (u64, u64) {
+    let s1 = a + b
+    let c1: u64 = if (s1 < a) { 1 } else { 0 }
+    let s2 = s1 + carry
+    let c2: u64 = if (s2 < s1) { 1 } else { 0 }
+    (s2, c1 + c2)
+}
+
+@overflow(wrap)
+priv fn sub_with_borrow(a: u64, b: u64, borrow: u64) -> (u64, u64) {
+    let d1 = a - b
+    let b1: u64 = if (a < b) { 1 } else { 0 }
+    let d2 = d1 - borrow
+    let b2: u64 = if (d1 < borrow) { 1 } else { 0 }
+    (d2, b1 + b2)
+}
+
+priv fn u576_add_raw(a: U576, b: U576) -> (U576, u64) {
+    let out: [u64; 9] = [0; 9]
+    let carry: u64 = 0
+    for i in 0..9 {
+        let (s, c) = add_with_carry(a.limbs[i], b.limbs[i], carry)
+        out[i] = s
+        carry = c
+    }
+    (U576 { limbs: out }, carry)
+}
+
+priv fn u576_sub_raw(a: U576, b: U576) -> (U576, u64) {
+    let out: [u64; 9] = [0; 9]
+    let borrow: u64 = 0
+    for i in 0..9 {
+        let (d, br) = sub_with_borrow(a.limbs[i], b.limbs[i], borrow)
+        out[i] = d
+        borrow = br
+    }
+    (U576 { limbs: out }, borrow)
+}
+
+priv fn u576_from_be_bytes(src: [u8]) -> Option<U576> {
+    if (src.len > 72) { return .None }
+    let out: [u64; 9] = [0; 9]
+    let byte_idx: u64 = 0
+    let pos = src.len
+    while (pos > 0) {
+        pos -= 1
+        let limb = byte_idx / 8
+        let shift = (byte_idx % 8) * 8
+        out[limb] |= src[pos].to_u64() << shift
+        byte_idx += 1
+    }
+    .Some(U576 { limbs: out })
+}
+
+// Field arithmetic modulo p = 2^521 - 1.
+priv fn fp_reduce(x: U576) -> U576 {
+    // Fold bits >= 521 back into low 521 bits: a = lo + hi since 2^521 === 1 (mod p).
+    let lo: [u64; 9] = [0; 9]
+    for i in 0..8 {
+        lo[i] = x.limbs[i]
+    }
+    lo[8] = x.limbs[8] & 0x1ff
+    let hi = x.limbs[8] >> 9
+    let (sum, _c) = u576_add_raw(U576 { limbs: lo }, U576 { limbs: [hi, 0, 0, 0, 0, 0, 0, 0, 0] })
+    // Fold once more in case carry crossed bit 521.
+    let lo2: [u64; 9] = [0; 9]
+    for i in 0..8 {
+        lo2[i] = sum.limbs[i]
+    }
+    lo2[8] = sum.limbs[8] & 0x1ff
+    let hi2 = sum.limbs[8] >> 9
+    let (res, _c2) = u576_add_raw(U576 { limbs: lo2 }, U576 { limbs: [hi2, 0, 0, 0, 0, 0, 0, 0, 0] })
+    let p = u576_from_limbs(P521_P)
+    if (!(u576_cmp(res, p) is .Less)) {
+        let (r2, _b) = u576_sub_raw(res, p)
+        r2
+    } else {
+        res
+    }
+}
+
+priv fn fp_add(a: U576, b: U576) -> U576 {
+    let (s, _c) = u576_add_raw(a, b)
+    fp_reduce(s)
+}
+
+priv fn fp_sub(a: U576, b: U576) -> U576 {
+    if (u576_cmp(a, b) is .Less) {
+        let (t, _c) = u576_add_raw(a, u576_from_limbs(P521_P))
+        let (d, _br) = u576_sub_raw(t, b)
+        d
+    } else {
+        let (d, _br) = u576_sub_raw(a, b)
+        d
+    }
+}
+
+@overflow(wrap)
+priv fn fp_mul(a: U576, b: U576) -> U576 {
+    let prod: [u64; 18] = [0; 18]
+    for i in 0..9 {
+        let carry: u64 = 0
+        for j in 0..9 {
+            let w = std.u64.mul_wide(a.limbs[i], b.limbs[j])
+            let (s1, c1) = add_with_carry(prod[i + j], w.lo, carry)
+            prod[i + j] = s1
+            carry = w.hi + c1
+        }
+        let k = i + 9
+        while (carry != 0 && k < 18) {
+            let (sk, ck) = add_with_carry(prod[k], carry, 0)
+            prod[k] = sk
+            carry = ck
+            k += 1
+        }
+    }
+    // Split 1042-bit product at bit 521 (limb 8, bit 9).
+    let lo: [u64; 9] = [0; 9]
+    for i in 0..8 {
+        lo[i] = prod[i]
+    }
+    lo[8] = prod[8] & 0x1ff
+    let hi: [u64; 9] = [0; 9]
+    for i in 0..9 {
+        let part_lo = prod[i + 8] >> 9
+        let part_hi = if (i + 9 < 18) { prod[i + 9] << 55 } else { 0 }
+        hi[i] = part_lo | part_hi
+    }
+    fp_add(U576 { limbs: lo }, U576 { limbs: hi })
+}
+
+priv fn fp_sq(a: U576) -> U576 { fp_mul(a, a) }
+
+priv fn fp_pow(base: U576, exp: U576) -> U576 {
+    let res = u576_one()
+    let b = base
+    for bit in 0..521 {
+        if (u576_get_bit(exp, bit)) {
+            res = fp_mul(res, b)
+        }
+        b = fp_sq(b)
+    }
+    res
+}
+
+priv fn fp_inv(a: U576) -> U576 {
+    fp_pow(a, u576_from_limbs(P521_P_MINUS_2))
+}
+
+// Scalar arithmetic modulo n = order(P-521).
+priv fn sc_add(a: U576, b: U576) -> U576 {
+    let (s, _c) = u576_add_raw(a, b)
+    let n = u576_from_limbs(P521_N)
+    if (!(u576_cmp(s, n) is .Less)) {
+        let (r, _br) = u576_sub_raw(s, n)
+        r
+    } else {
+        s
+    }
+}
+
+priv fn sc_reduce(a: U576) -> U576 {
+    let r = a
+    let n = u576_from_limbs(P521_N)
+    while (!(u576_cmp(r, n) is .Less)) {
+        let (next, _br) = u576_sub_raw(r, n)
+        r = next
+    }
+    r
+}
+
+// Simple double-and-add scalar multiply modulo n (invoked only a few times per verify).
+priv fn sc_mul(a: U576, b: U576) -> U576 {
+    let res = u576_zero()
+    let addend = sc_reduce(a)
+    for bit in 0..521 {
+        if (u576_get_bit(b, bit)) {
+            res = sc_add(res, addend)
+        }
+        addend = sc_add(addend, addend)
+    }
+    res
+}
+
+priv fn sc_inv(a: U576) -> U576 {
+    let exp = u576_from_limbs(P521_N_MINUS_2)
+    let res = u576_one()
+    let b = sc_reduce(a)
+    for bit in 0..521 {
+        if (u576_get_bit(exp, bit)) {
+            res = sc_mul(res, b)
+        }
+        b = sc_mul(b, b)
+    }
+    res
+}
+
+@derive(Copy)
+struct JacPoint {
+    x: U576
+    y: U576
+    z: U576
+    inf: bool
+}
+
+priv fn jac_infinity() -> JacPoint {
+    JacPoint { x: u576_zero(), y: u576_one(), z: u576_zero(), inf: true }
+}
+
+priv fn jac_from_affine(x: U576, y: U576) -> JacPoint {
+    JacPoint { x, y, z: u576_one(), inf: false }
+}
+
+// Point doubling in Jacobian coordinates for curve a = -3 (SEC 1 / EFD dbl-2001-b).
+priv fn jac_double(p: JacPoint) -> JacPoint {
+    if (p.inf || u576_is_zero(p.y)) { return jac_infinity() }
+    let delta = fp_sq(p.z)
+    let gamma = fp_sq(p.y)
+    let beta = fp_mul(p.x, gamma)
+    let t1 = fp_sub(p.x, delta)
+    let t2 = fp_add(p.x, delta)
+    let prod = fp_mul(t1, t2)
+    let alpha = fp_add(fp_add(prod, prod), prod)
+    let beta4 = fp_add(beta, beta)
+    let beta4 = fp_add(beta4, beta4)
+    let beta8 = fp_add(beta4, beta4)
+    let x3 = fp_sub(fp_sq(alpha), beta8)
+    let z3 = fp_sub(fp_sub(fp_sq(fp_add(p.y, p.z)), gamma), delta)
+    let gamma_sq = fp_sq(gamma)
+    let g2 = fp_add(gamma_sq, gamma_sq)
+    let g4 = fp_add(g2, g2)
+    let g8 = fp_add(g4, g4)
+    let y3 = fp_sub(fp_mul(alpha, fp_sub(beta4, x3)), g8)
+    JacPoint { x: x3, y: y3, z: z3, inf: false }
+}
+
+// Point addition in Jacobian coordinates (handles infinity, p == q, p == -q).
+priv fn jac_add(p: JacPoint, q: JacPoint) -> JacPoint {
+    if (p.inf) { return q }
+    if (q.inf) { return p }
+    let z1z1 = fp_sq(p.z)
+    let z2z2 = fp_sq(q.z)
+    let u1 = fp_mul(p.x, z2z2)
+    let u2 = fp_mul(q.x, z1z1)
+    let s1 = fp_mul(p.y, fp_mul(q.z, z2z2))
+    let s2 = fp_mul(q.y, fp_mul(p.z, z1z1))
+    if (u1 == u2) {
+        if (s1 == s2) {
+            return jac_double(p)
+        } else {
+            return jac_infinity()
+        }
+    }
+    let h = fp_sub(u2, u1)
+    let hh = fp_add(h, h)
+    let i = fp_sq(hh)
+    let j = fp_mul(h, i)
+    let r0 = fp_sub(s2, s1)
+    let r = fp_add(r0, r0)
+    let v = fp_mul(u1, i)
+    let v2 = fp_add(v, v)
+    let x3 = fp_sub(fp_sub(fp_sq(r), j), v2)
+    let s1j = fp_mul(s1, j)
+    let s1j2 = fp_add(s1j, s1j)
+    let y3 = fp_sub(fp_mul(r, fp_sub(v, x3)), s1j2)
+    let zsum_sq = fp_sq(fp_add(p.z, q.z))
+    let z3 = fp_mul(fp_sub(fp_sub(zsum_sq, z1z1), z2z2), h)
+    JacPoint { x: x3, y: y3, z: z3, inf: false }
+}
+
+priv fn jac_mul(k: U576, p: JacPoint) -> JacPoint {
+    let acc = jac_infinity()
+    let addend = p
+    for bit in 0..521 {
+        if (u576_get_bit(k, bit)) {
+            acc = jac_add(acc, addend)
+        }
+        addend = jac_double(addend)
+    }
+    acc
+}
+
+pub fn p521_point_read(point: [u8]) -> Option<(U576, U576)> {
+    if (point.len != 133 || point[0] != 0x04) { return .None }
+    let x = u576_from_be_bytes(point[1..67])?
+    let y = u576_from_be_bytes(point[67..133])?
+    let p = u576_from_limbs(P521_P)
+    if (!(u576_cmp(x, p) is .Less) || !(u576_cmp(y, p) is .Less)) {
+        return .None
+    }
+    // Check y^2 == x^3 - 3x + b (mod p)
+    let lhs = fp_sq(y)
+    let x2 = fp_sq(x)
+    let x3 = fp_mul(x2, x)
+    let three_x = fp_add(fp_add(x, x), x)
+    let rhs = fp_add(fp_sub(x3, three_x), u576_from_limbs(P521_B))
+    if (lhs != rhs) { return .None }
+    .Some((x, y))
+}
+
+pub fn p521_point_valid(point: [u8]) -> bool {
+    p521_point_read(point).is_some()
+}
+
+pub fn p521_verify_es512(point: [u8], digest_sha512: [u8], sig_raw: [u8]) -> bool {
+    if (sig_raw.len != 132 || digest_sha512.len != 64) { return false }
+    let .Some((qx, qy)) = p521_point_read(point) else { return false }
+    let .Some(r) = u576_from_be_bytes(sig_raw[0..66]) else { return false }
+    let .Some(s) = u576_from_be_bytes(sig_raw[66..132]) else { return false }
+    let n = u576_from_limbs(P521_N)
+    if (u576_is_zero(r) || !(u576_cmp(r, n) is .Less)) { return false }
+    if (u576_is_zero(s) || !(u576_cmp(s, n) is .Less)) { return false }
+    // SHA-512 is 512 bits < 521 bits, so z needs no truncation.
+    let .Some(z_raw) = u576_from_be_bytes(digest_sha512) else { return false }
+    let z = sc_reduce(z_raw)
+    let w = sc_inv(s)
+    let u1 = sc_mul(z, w)
+    let u2 = sc_mul(r, w)
+    let g = jac_from_affine(u576_from_limbs(P521_GX), u576_from_limbs(P521_GY))
+    let q = jac_from_affine(qx, qy)
+    let rpt = jac_add(jac_mul(u1, g), jac_mul(u2, q))
+    if (rpt.inf || u576_is_zero(rpt.z)) { return false }
+    let z_inv = fp_inv(rpt.z)
+    let z_inv2 = fp_sq(z_inv)
+    let x_aff = fp_mul(rpt.x, z_inv2)
+    sc_reduce(x_aff) == r
+}

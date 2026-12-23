@@ -1,0 +1,18 @@
+namespace jwtdebug
+
+test "reports all time claims in utc" {
+    let claims = std.json.Value.parse("{\"exp\":1699999900,\"nbf\":1699999800,\"iat\":1700000100}")?
+    provide { std.sys.Stdio.Capture } {
+        let output = Output.new()
+        check_expiration(claims, UnixTime.new(i128_from_i64(1_700_000_000), 0), mut output)
+        let stdout = std.sys.Stdio.Capture.stdout_text()?
+        assert stdout.contains("2023-11-14T22:11:40Z (100 seconds ago)")
+        assert stdout.contains("2023-11-14T22:10:00Z (200 seconds ago)")
+        assert stdout.contains("2023-11-14T22:15:00Z (100 seconds from now)")
+    }
+}
+
+test "unsupported timestamp ranges remain numeric" {
+    assert format_timestamp(i128_from_u64(std.u64.MAX)) == "18446744073709551615"
+    assert format_timestamp(i128_from_i64(std.i64.MIN)) == "-9223372036854775808"
+}

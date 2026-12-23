@@ -1,0 +1,251 @@
+namespace jwtdebug
+
+pub struct DecodeMessage {
+    pub message: str
+}
+
+pub enum ParseError {
+    InvalidFormat { part_count: u64, snippet: str }
+    Decode { snippet: str, message: str }
+    InvalidSignature { snippet: str, message: str }
+    NotAnObject { segment: str }
+}
+
+pub fn ParseError.format(e: ParseError) -> str {
+    match e {
+        .InvalidFormat { part_count, snippet } => "invalid token format: expected 3 parts separated by '.', got $part_count (token: $snippet)"
+        .Decode { snippet, message } => "failed to parse token ($snippet): $message"
+        .InvalidSignature { snippet, message } => "failed to decode token signature ($snippet): $message"
+        .NotAnObject { segment } => "token $segment is not a JSON object"
+    }
+}
+
+pub struct ParsedToken {
+    pub raw: str
+    pub header_raw: str
+    pub claims_raw: str
+    pub header: std.json.Value
+    pub claims: std.json.Value
+    pub signature: str
+}
+
+pub fn is_b64url_byte(b: u8) -> bool {
+    (b >= 'A' && b <= 'Z')
+        || (b >= 'a' && b <= 'z')
+        || (b >= '0' && b <= '9')
+        || b == '_'
+        || b == '-'
+}
+
+pub fn decode_base64_url(segment: str) -> Vec<u8> fails { DecodeMessage } {
+    for i in 0..segment.len() {
+        if (!is_b64url_byte(segment.byte(i))) {
+            fail DecodeMessage { message: "invalid base64url character at byte $i" }
+        }
+    }
+    let bytes = std.bytes.of_str(segment)
+    try {
+        std.enc.base64_decode_vec_with(bytes.view_of(), .UrlNoPad, .Strict)?
+    } catch {
+        std.Malformed { at } => {
+            fail DecodeMessage { message: "invalid base64url encoding at byte $at" }
+        }
+    }
+}
+
+priv fn decode_json_object(segment: str, token: str, segment_name: str) -> (str, std.json.Value) fails { ParseError } {
+    let data = try {
+        decode_base64_url(segment)?
+    } catch {
+        DecodeMessage { message } => {
+            fail ParseError.Decode { snippet: token_snippet(token), message }
+        }
+    }
+    let text = try {
+        std.text.from_utf8(data)?
+    } catch {
+        std.Malformed { .. } => {
+            fail ParseError.Decode {
+                snippet: token_snippet(token)
+                message: "JSON segment is not valid UTF-8"
+            }
+        }
+    }
+    let val = try {
+        std.json.Value.parse(text)?
+    } catch {
+        bad => {
+            fail ParseError.Decode {
+                snippet: token_snippet(token)
+                message: bad.format()
+            }
+        }
+    }
+    if (!val.is_object()) {
+        fail ParseError.NotAnObject { segment: segment_name.clone() }
+    }
+    (text, val)
+}
+
+pub fn parse_token(token: str) -> ParsedToken fails { ParseError } {
+    let dot1: Option<u64> = .None
+    let dot2: Option<u64> = .None
+    let part_count: u64 = 1
+    for i in 0..token.len() {
+        if (token.byte(i) == '.') {
+            part_count += 1
+            if (dot1.is_none()) {
+                dot1 = .Some(i)
+            } else if (dot2.is_none()) {
+                dot2 = .Some(i)
+            }
+        }
+    }
+    if (part_count != 3) {
+        fail ParseError.InvalidFormat {
+            part_count
+            snippet: token_snippet(token)
+        }
+    }
+    let d1 = dot1 ?? 0
+    let d2 = dot2 ?? 0
+    let header_seg: view str = token[0..d1]
+    let claims_seg: view str = token[(d1 + 1)..d2]
+    let sig_seg: view str = token[(d2 + 1)..]
+
+    let (header_raw, header) = decode_json_object(header_seg.to_owned(), token, "header")?
+    let (claims_raw, claims) = decode_json_object(claims_seg.to_owned(), token, "claims")?
+    try {
+        let _sig_bytes = decode_base64_url(sig_seg.to_owned())?
+    } catch {
+        DecodeMessage { message } => {
+            fail ParseError.InvalidSignature {
+                snippet: token_snippet(token)
+                message
+            }
+        }
+    }
+
+    ParsedToken {
+        raw: token.clone()
+        header_raw
+        claims_raw
+        header
+        claims
+        signature: sig_seg.to_owned()
+    }
+}
+
+pub fn resolve_token(input: str, strict: bool) -> ParsedToken fails { ParseError } {
+    let trimmed = input.trim()
+    let exact_err = try {
+        return parse_token(trimmed)?
+    } catch {
+        e => e
+    }
+    if (strict) {
+        fail exact_err
+    }
+
+    // Linearly scan for [A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]* with extraction boundaries.
+    let n = trimmed.len()
+    let pos: u64 = 0
+    while (pos < n) {
+        if (!is_b64url_byte(trimmed.byte(pos))) {
+            pos += 1
+            continue
+        }
+        let start = pos
+        while (pos < n && is_b64url_byte(trimmed.byte(pos))) { pos += 1 }
+        if (pos >= n || trimmed.byte(pos) != '.') { continue }
+        let mid_start = pos + 1
+        pos = mid_start
+        while (pos < n && is_b64url_byte(trimmed.byte(pos))) { pos += 1 }
+        if (pos == mid_start || pos >= n || trimmed.byte(pos) != '.') {
+            pos = mid_start
+            continue
+        }
+        let sig_start = pos + 1
+        pos = sig_start
+        while (pos < n && is_b64url_byte(trimmed.byte(pos))) { pos += 1 }
+        let end = pos
+        if (has_extraction_boundaries(trimmed, start, end)) {
+            let cand: view str = trimmed[start..end]
+            match (try parse_token(cand.to_owned())).ok() {
+                .Some(parsed) => { return parsed }
+                .None => {}
+            }
+        } else {
+            // Rewind to mid_start so overlapping candidates after a non-boundary dot are still tried.
+            pos = mid_start
+        }
+    }
+    fail exact_err
+}
+
+priv fn has_extraction_boundaries(input: str, start: u64, end: u64) -> bool {
+    let left_ok = if (start == 0) {
+        true
+    } else {
+        let prev = prev_char_before(input, start)
+        is_extraction_boundary(prev)
+    }
+    let right_ok = if (end >= input.len()) {
+        true
+    } else {
+        let dec = std.text.decode_char(input, end)
+        is_extraction_boundary(dec.c)
+    }
+    left_ok && right_ok
+}
+
+priv fn prev_char_before(input: str, end: u64) -> u32 {
+    let at = input.floor_char_boundary(end - 1)
+    std.text.decode_char(input, at).c
+}
+
+priv fn is_extraction_boundary(cp: u32) -> bool {
+    cp == ' '
+        || cp == '\t'
+        || cp == '\n'
+        || cp == '\r'
+        || cp == 0x0b
+        || cp == 0x0c
+        || cp == '='
+        || cp == '\''
+        || cp == '"'
+        || cp == '('
+        || cp == ')'
+        || cp == '['
+        || cp == ']'
+        || cp == '{'
+        || cp == '}'
+        || cp == '<'
+        || cp == '>'
+        || cp == ','
+        || cp == ';'
+        || cp == ':'
+}
+
+pub fn token_snippet(token: str) -> str {
+    if (token.len() <= 20) {
+        escape_for_terminal(token)
+    } else {
+        let out = std.bytes.Bytes.new()
+        let at: u64 = 0
+        let count: u64 = 0
+        while (at < token.len() && count < 17) {
+            let dec = std.text.decode_char(token, at)
+            let slice: view str = token[at..(at + dec.len)]
+            out.push_str(slice)
+            at += dec.len
+            count += 1
+        }
+        let prefix = out.to_str() ?? ""
+        "${escape_for_terminal(prefix)}..."
+    }
+}
+
+pub fn pretty_json(raw: str) -> str fails { std.json.Bad } {
+    std.json.format_pretty(raw)?
+}

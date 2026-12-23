@@ -1,0 +1,44 @@
+namespace jwtdebug
+
+test "parses supported numeric date forms exactly" {
+    let v1 = std.json.Value.parse("1700000000")?
+    assert parse_numeric_date(v1) is .Some(.Integer(n)) && n == i128_from_i64(1_700_000_000)
+
+    let v2 = std.json.Value.parse("18446744073709551615")?
+    assert parse_numeric_date(v2) is .Some(.Integer(n)) && n == i128_from_u64(std.u64.MAX)
+
+    let v3 = std.json.Value.parse("-1")?
+    assert parse_numeric_date(v3) is .Some(.Integer(n)) && n == i128_from_i64(-1)
+
+    let v4 = std.json.Value.parse("1700000000.5")?
+    assert parse_numeric_date(v4) is .Some(.Fractional(f)) && f == 1_700_000_000.5
+
+    let v5 = std.json.Value.parse("\"1700000000.5\"")?
+    assert parse_numeric_date(v5) is .Some(.Fractional(f)) && f == 1_700_000_000.5
+
+    let v6 = std.json.Value.parse("\"2006-01-02T15:04:05Z\"")?
+    assert parse_numeric_date(v6) is .Some(.Integer(n)) && n == i128_from_i64(1_136_214_245)
+}
+
+test "rejects out of range and non-numeric values" {
+    let inputs: Vec<str> = [
+        "18446744073709551616",
+        "-9223372036854775809",
+        "\"inf\"",
+        "true",
+        "null",
+        "[]"
+    ]
+    for raw in inputs {
+        let v = std.json.Value.parse(raw)?
+        assert parse_numeric_date(v).is_none()
+    }
+}
+
+test "compares subsecond boundaries" {
+    let now = UnixTime.new(i128_from_i64(1_700_000_000), 750_000_000)
+    assert NumericDate.Fractional(1_700_000_000.5).is_before(now)
+    assert NumericDate.Fractional(1_700_000_000.9).is_after(now)
+    assert NumericDate.Integer(i128_from_i64(1_700_000_000)).is_before(now)
+    assert NumericDate.Integer(i128_from_i64(1_700_000_001)).is_after(now)
+}

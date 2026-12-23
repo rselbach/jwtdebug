@@ -1,0 +1,5 @@
+namespace jwtdebug
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    run_app(std.os.args(), std.sys.Stdio.is_tty(0))
+}

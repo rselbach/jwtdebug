@@ -1,0 +1,399 @@
+namespace jwtdebug
+
+priv const TAG_INTEGER: u8 = 0x02
+priv const TAG_BIT_STRING: u8 = 0x03
+priv const TAG_OCTET_STRING: u8 = 0x04
+priv const TAG_NULL: u8 = 0x05
+priv const TAG_OID: u8 = 0x06
+priv const TAG_SEQUENCE: u8 = 0x30
+
+// Encoded ASN.1 OID contents (without tag or length).
+priv const OID_RSA_ENCRYPTION: [u8; 9] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01]
+priv const OID_RSASSA_PSS: [u8; 9] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0a]
+priv const OID_EC_PUBLIC_KEY: [u8; 7] = [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01]
+priv const OID_P256: [u8; 8] = [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07]
+priv const OID_P384: [u8; 5] = [0x2b, 0x81, 0x04, 0x00, 0x22]
+priv const OID_P521: [u8; 5] = [0x2b, 0x81, 0x04, 0x00, 0x23]
+priv const OID_ED25519: [u8; 3] = [0x2b, 0x65, 0x70]
+
+pub struct PemError {
+    pub message: str
+}
+
+pub struct RsaKeyParts {
+    pub n: Vec<u8>
+    pub e: Vec<u8>
+}
+
+pub struct ParsedSpki {
+    pub oid: Vec<u8>
+    pub params_oid: Option<Vec<u8>>
+    pub has_params: bool
+    pub key_bits: Vec<u8>
+}
+
+priv fn span_bytes(src: [u8], sp: std.bytes.Span) -> [u8] {
+    let start = sp.off.to_u64()
+    src[start..(start + sp.len.to_u64())]
+}
+
+priv fn bytes_eq(a: [u8], b: [u8]) -> bool {
+    if (a.len != b.len) { return false }
+    for i in 0..a.len {
+        if (a[i] != b[i]) { return false }
+    }
+    true
+}
+
+priv fn copy_slice(src: [u8]) -> Vec<u8> {
+    let v = Vec.with_capacity<u8>(src.len)
+    for b in src { v.push(b) }
+    v
+}
+
+priv fn is_ascii_ws(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == 0x0c
+}
+
+priv fn trim_ascii_slice(data: [u8]) -> [u8] {
+    let start: u64 = 0
+    while (start < data.len && is_ascii_ws(data[start])) { start += 1 }
+    let end: u64 = data.len
+    while (end > start && is_ascii_ws(data[end - 1])) { end -= 1 }
+    data[start..end]
+}
+
+priv fn slice_starts_with(data: [u8], prefix: str) -> bool {
+    if (data.len < prefix.len()) { return false }
+    for i in 0..prefix.len() {
+        if (data[i] != prefix.byte(i)) { return false }
+    }
+    true
+}
+
+pub fn decode_public_key_material(data: [u8]) -> Vec<u8> fails { PemError } {
+    let trimmed = trim_ascii_slice(data)
+    if (!slice_starts_with(trimmed, "-----BEGIN ")) {
+        fail PemError { message: "invalid PEM data" }
+    }
+    let text = try {
+        std.text.from_utf8_slice(trimmed)?
+    } catch {
+        std.Malformed { .. } => {
+            fail PemError { message: "invalid PEM data" }
+        }
+    }
+    let lines = text.split("\n")
+    if (lines.is_empty()) {
+        fail PemError { message: "invalid PEM data" }
+    }
+    let header_raw: view str = lines[0]
+    let header: view str = if (header_raw.ends_with("\r")) { header_raw[0..(header_raw.len() - 1)] } else { header_raw }
+    if (!header.starts_with("-----BEGIN ") || !header.ends_with("-----") || header.len() <= 16) {
+        fail PemError { message: "invalid PEM data" }
+    }
+    let label: view str = header[11..(header.len() - 5)]
+    if (label.is_empty()) {
+        fail PemError { message: "invalid PEM data" }
+    }
+    let footer = "-----END $label-----"
+    let body = std.bytes.Bytes.new()
+    let found_footer = false
+    let line_idx: u64 = 1
+    while (line_idx < lines.len()) {
+        let raw_line: view str = lines[line_idx]
+        line_idx += 1
+        let line: view str = if (raw_line.ends_with("\r")) { raw_line[0..(raw_line.len() - 1)] } else { raw_line }
+        if (line == footer) {
+            found_footer = true
+            break
+        }
+        let cleaned = line.trim()
+        body.push_str(cleaned)
+    }
+    if (!found_footer) {
+        fail PemError { message: "invalid PEM data" }
+    }
+    while (line_idx < lines.len()) {
+        let raw_line: view str = lines[line_idx]
+        line_idx += 1
+        if (!raw_line.trim().is_empty()) {
+            fail PemError { message: "public key PEM contains multiple blocks or trailing data" }
+        }
+    }
+    try {
+        std.enc.base64_decode_vec_with(body.view_of(), .Standard, .Strict)?
+    } catch {
+        std.Malformed { .. } => {
+            fail PemError { message: "unsupported public key format" }
+        }
+    }
+}
+
+pub fn certificate_public_key(der: [u8]) -> Option<Vec<u8>> {
+    if (der.len > 0xffff_ffff) { return .None }
+    try {
+        let outer = tls.DerReader.new(der)
+        let cert_item = outer.expect(der, TAG_SEQUENCE)?
+        outer.finish()?
+        let cert = outer.enter(cert_item)?
+        let tbs_item = cert.expect(der, TAG_SEQUENCE)?
+        let tbs = cert.enter(tbs_item)?
+        // Optional [0] EXPLICIT version
+        if (tbs.peek(der) is .Some(t) && t == tls.der_context(0, true)) {
+            let _ver = tbs.next(der)?
+        }
+        let _serial = tbs.expect(der, TAG_INTEGER)?
+        let _sig_alg = tbs.expect(der, TAG_SEQUENCE)?
+        let _issuer = tbs.expect(der, TAG_SEQUENCE)?
+        let _validity = tbs.expect(der, TAG_SEQUENCE)?
+        let _subject = tbs.expect(der, TAG_SEQUENCE)?
+        let spki_item = tbs.expect(der, TAG_SEQUENCE)?
+        .Some(copy_slice(span_bytes(der, spki_item.whole)))
+    } catch {
+        tls.BadDer { .. } => .None
+    }
+}
+
+priv fn parse_spki(der: [u8]) -> Option<ParsedSpki> {
+    if (der.len > 0xffff_ffff) { return .None }
+    try {
+        let outer = tls.DerReader.new(der)
+        let seq_item = outer.expect(der, TAG_SEQUENCE)?
+        outer.finish()?
+        let seq = outer.enter(seq_item)?
+        let alg_item = seq.expect(der, TAG_SEQUENCE)?
+        let alg = seq.enter(alg_item)?
+        let oid_item = alg.expect(der, TAG_OID)?
+        let oid_span = tls.der_oid(der, oid_item)?
+        let oid = copy_slice(span_bytes(der, oid_span))
+        let has_params = !alg.done()
+        let params_oid: Option<Vec<u8>> = .None
+        if (has_params) {
+            let p_item = alg.next(der)?
+            if (p_item.tag == TAG_OID) {
+                let p_span = tls.der_oid(der, p_item)?
+                params_oid = .Some(copy_slice(span_bytes(der, p_span)))
+            }
+            alg.finish()?
+        }
+        let bits_item = seq.expect(der, TAG_BIT_STRING)?
+        let bits = tls.der_bits(der, bits_item)?
+        seq.finish()?
+        if (bits.unused != 0) { return .None }
+        .Some(ParsedSpki {
+            oid
+            params_oid
+            has_params
+            key_bits: copy_slice(span_bytes(der, bits.bytes))
+        })
+    } catch {
+        tls.BadDer { .. } => .None
+    }
+}
+
+priv fn parse_pkcs1_rsa_public_key(der: [u8]) -> Option<RsaKeyParts> {
+    if (der.len > 0xffff_ffff) { return .None }
+    try {
+        let outer = tls.DerReader.new(der)
+        let seq_item = outer.expect(der, TAG_SEQUENCE)?
+        outer.finish()?
+        let seq = outer.enter(seq_item)?
+        let n_item = seq.expect(der, TAG_INTEGER)?
+        let e_item = seq.expect(der, TAG_INTEGER)?
+        seq.finish()?
+        let n_span = tls.der_uint(der, n_item)?
+        let e_span = tls.der_uint(der, e_item)?
+        let n = copy_slice(span_bytes(der, n_span))
+        let e = copy_slice(span_bytes(der, e_span))
+        if (n.is_empty() || e.is_empty() || (n.len() == 1 && n[0] == 0) || (e.len() == 1 && e[0] == 0)) {
+            return .None
+        }
+        .Some(RsaKeyParts { n, e })
+    } catch {
+        tls.BadDer { .. } => .None
+    }
+}
+
+pub fn rsa_modulus_bits(n: [u8]) -> u64 {
+    if (n.len == 0) { return 0 }
+    let first = n[0]
+    let lead: u64 = 0
+    let mask: u8 = 0x80
+    while (mask > 0 && (first & mask) == 0) {
+        lead += 1
+        mask >>= 1
+    }
+    n.len * 8 - lead
+}
+
+pub fn parse_rsa_public_key(der: [u8]) -> Option<RsaKeyParts> {
+    match parse_spki(der) {
+        .Some(spki) => {
+            if (bytes_eq(spki.oid.view_of(), OID_RSA_ENCRYPTION)
+                || bytes_eq(spki.oid.view_of(), OID_RSASSA_PSS)) {
+                return parse_pkcs1_rsa_public_key(spki.key_bits.view_of())
+            }
+        }
+        .None => {}
+    }
+    parse_pkcs1_rsa_public_key(der)
+}
+
+pub fn parse_ec_public_key(der: [u8], expected_curve: u8) -> Option<Vec<u8>> {
+    let spki = parse_spki(der)?
+    if (!bytes_eq(spki.oid.view_of(), OID_EC_PUBLIC_KEY)) { return .None }
+    let .Some(p_oid) = spki.params_oid else { return .None }
+    let ok = match expected_curve {
+        0 => bytes_eq(p_oid.view_of(), OID_P256)
+        1 => bytes_eq(p_oid.view_of(), OID_P384)
+        2 => bytes_eq(p_oid.view_of(), OID_P521)
+        _ => false
+    }
+    if (!ok) { return .None }
+    .Some(spki.key_bits)
+}
+
+pub fn parse_ed25519_public_key(der: [u8]) -> Option<[u8; 32]> {
+    let spki = parse_spki(der)?
+    if (!bytes_eq(spki.oid.view_of(), OID_ED25519) || spki.has_params) {
+        return .None
+    }
+    if (spki.key_bits.len() != 32) { return .None }
+    let out: [u8; 32] = [0; 32]
+    for i in 0..32 {
+        out[i] = spki.key_bits[i]
+    }
+    .Some(out)
+}
+
+priv fn is_pkcs8_private_key(der: [u8]) -> bool {
+    if (der.len > 0xffff_ffff) { return false }
+    try {
+        let outer = tls.DerReader.new(der)
+        let seq_item = outer.expect(der, TAG_SEQUENCE)?
+        outer.finish()?
+        let seq = outer.enter(seq_item)?
+        let _ver = seq.expect(der, TAG_INTEGER)?
+        let alg_item = seq.expect(der, TAG_SEQUENCE)?
+        let alg = seq.enter(alg_item)?
+        let oid_item = alg.expect(der, TAG_OID)?
+        let _oid = tls.der_oid(der, oid_item)?
+        let _key = seq.expect(der, TAG_OCTET_STRING)?
+        true
+    } catch {
+        tls.BadDer { .. } => false
+    }
+}
+
+priv fn is_sec1_ec_private_key(der: [u8]) -> bool {
+    if (der.len > 0xffff_ffff) { return false }
+    try {
+        let outer = tls.DerReader.new(der)
+        let seq_item = outer.expect(der, TAG_SEQUENCE)?
+        outer.finish()?
+        let seq = outer.enter(seq_item)?
+        let ver_item = seq.expect(der, TAG_INTEGER)?
+        let ver = tls.der_u64(der, ver_item)?
+        if (ver != 1) { return false }
+        let _priv_oct = seq.expect(der, TAG_OCTET_STRING)?
+        true
+    } catch {
+        tls.BadDer { .. } => false
+    }
+}
+
+priv fn is_pkcs1_rsa_private_key(der: [u8]) -> bool {
+    if (der.len > 0xffff_ffff) { return false }
+    try {
+        let outer = tls.DerReader.new(der)
+        let seq_item = outer.expect(der, TAG_SEQUENCE)?
+        outer.finish()?
+        let seq = outer.enter(seq_item)?
+        // version, n, e, d, p, q, dP, dQ, qInv (9 integers)
+        for _i in 0..9 {
+            let it = seq.expect(der, TAG_INTEGER)?
+            let _v = tls.der_uint(der, it)?
+        }
+        true
+    } catch {
+        tls.BadDer { .. } => false
+    }
+}
+
+pub fn is_asymmetric_key(data: [u8]) -> bool {
+    match (try std.text.from_utf8_slice(data)).ok() {
+        .Some(text) => {
+            match (try text.find("-----BEGIN ")).ok() {
+                .Some(begin) => {
+                    let after: view str = text[(begin + 11)..]
+                    match (try after.find("-----")).ok() {
+                        .Some(label_end) => {
+                            let label: view str = after[0..label_end]
+                            if (label.contains("KEY") || label == "CERTIFICATE") {
+                                return true
+                            }
+                        }
+                        .None => {}
+                    }
+                }
+                .None => {}
+            }
+        }
+        .None => {}
+    }
+
+    parse_spki(data).is_some()
+        || is_pkcs8_private_key(data)
+        || is_sec1_ec_private_key(data)
+        || is_pkcs1_rsa_private_key(data)
+        || parse_pkcs1_rsa_public_key(data).is_some()
+        || certificate_public_key(data).is_some()
+}
+
+priv fn push_der_uint(mut out: std.bytes.Bytes, raw: [u8]) {
+    let start: u64 = 0
+    while (start + 1 < raw.len && raw[start] == 0) {
+        start += 1
+    }
+    let trimmed = raw[start..]
+    let need_zero = trimmed.len > 0 && (trimmed[0] & 0x80) != 0
+    let body_len = trimmed.len + (if (need_zero) { 1 } else { 0 })
+    out.push_byte(TAG_INTEGER)
+    push_der_len(mut out, body_len)
+    if (need_zero) { out.push_byte(0) }
+    out.push_bytes(trimmed)
+}
+
+priv fn push_der_len(mut out: std.bytes.Bytes, len: u64) {
+    if (len < 128) {
+        out.push_byte(len.to_u8())
+    } else if (len < 256) {
+        out.push_byte(0x81)
+        out.push_byte(len.to_u8())
+    } else {
+        out.push_byte(0x82)
+        out.push_byte((len >> 8).to_u8())
+        out.push_byte((len & 0xff).to_u8())
+    }
+}
+
+pub fn ecdsa_raw_to_der(raw_rs: [u8], coord_len: u64) -> Option<Vec<u8>> {
+    if (raw_rs.len != coord_len * 2) { return .None }
+    let r = raw_rs[0..coord_len]
+    let s = raw_rs[coord_len..(coord_len * 2)]
+    let r_zero = true
+    for b in r { if (b != 0) { r_zero = false } }
+    let s_zero = true
+    for b in s { if (b != 0) { s_zero = false } }
+    if (r_zero || s_zero) { return .None }
+
+    let inner = std.bytes.Bytes.new()
+    push_der_uint(mut inner, r)
+    push_der_uint(mut inner, s)
+    let out = std.bytes.Bytes.new()
+    out.push_byte(TAG_SEQUENCE)
+    push_der_len(mut out, inner.len())
+    out.push_bytes(inner.view_of())
+    .Some(std.bytes.Bytes.into_vec(move out))
+}

@@ -1,0 +1,51 @@
+namespace jwtdebug
+
+test "pem parser rejects leading trailing and multiple data" {
+    let valid = "-----BEGIN PUBLIC KEY-----\nAQID\n-----END PUBLIC KEY-----\n"
+    let vb = std.bytes.of_str(valid)
+    let decoded = decode_public_key_material(vb.view_of())?
+    assert decoded.len() == 3
+    assert decoded[0] == 1 && decoded[1] == 2 && decoded[2] == 3
+
+    let leading = std.bytes.of_str("leading$valid")
+    let e1 = try {
+        let _d = decode_public_key_material(leading.view_of())?
+        ""
+    } catch { PemError { message } => message }
+    assert e1 == "invalid PEM data"
+
+    let trailing = std.bytes.of_str("${valid}trailing")
+    let e2 = try {
+        let _d = decode_public_key_material(trailing.view_of())?
+        ""
+    } catch { PemError { message } => message }
+    assert e2 == "public key PEM contains multiple blocks or trailing data"
+
+    let multi = std.bytes.of_str("$valid$valid")
+    let e3 = try {
+        let _d = decode_public_key_material(multi.view_of())?
+        ""
+    } catch { PemError { message } => message }
+    assert e3 == "public key PEM contains multiple blocks or trailing data"
+}
+
+test "ecdsa_raw_to_der encodes integers minimally and rejects zeros" {
+    let raw: Vec<u8> = []
+    for _i in 0..31 { raw.push(0) }
+    raw.push(0x80)
+    for _i in 0..31 { raw.push(0) }
+    raw.push(0x01)
+    let .Some(der) = ecdsa_raw_to_der(raw.view_of(), 32) else {
+        assert false
+        return
+    }
+    // 30 07 02 02 00 80 02 01 01
+    assert der.len() == 9
+    assert der[0] == 0x30 && der[1] == 0x07
+    assert der[2] == 0x02 && der[3] == 0x02 && der[4] == 0x00 && der[5] == 0x80
+    assert der[6] == 0x02 && der[7] == 0x01 && der[8] == 0x01
+
+    let zeros: Vec<u8> = []
+    for _i in 0..64 { zeros.push(0) }
+    assert ecdsa_raw_to_der(zeros.view_of(), 32).is_none()
+}

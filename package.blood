@@ -1,0 +1,5 @@
+Package {
+    name: "jwtdebug"
+    entry: "jwtdebug.main"
+    deps: [Dep { name: "tls", source: .Blood, caps: [.Fs] }]
+}

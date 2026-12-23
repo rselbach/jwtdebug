@@ -1,0 +1,13 @@
+namespace jwtdebug
+
+pub const MAX_INPUT_SIZE: u64 = 1024 * 1024
+pub const MAX_KEY_FILE_SIZE: u64 = 1024 * 1024
+
+pub const EXIT_SUCCESS: u8 = 0
+pub const EXIT_ERROR: u8 = 1
+pub const EXIT_INVALID_TOKEN: u8 = 2
+pub const EXIT_VERIFICATION_FAIL: u8 = 3
+
+pub const VERSION: str = "1.5.0"
+pub const COMMIT: str = "unknown"
+pub const BUILD_DATE: str = "unknown"
